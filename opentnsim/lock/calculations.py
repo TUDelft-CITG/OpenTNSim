@@ -2034,7 +2034,7 @@ def calculate_exchange_current_speed(lock_chamber, state_a, parameters_b, side='
 
 def calculate_water_exchange_fluxes(lock_chamber, zsf_events = None):
     import pyzsf
-    
+        
     zsf_events_was_none = False
     if zsf_events is None:
         zsf_events_was_none = True

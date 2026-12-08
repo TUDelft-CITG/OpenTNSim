@@ -1,6 +1,7 @@
 """Contains the mixin for lock chambers. Also contains the parent class LockChamberOperatior."""
 import datetime
 import math
+from envs.emission_assignment.Lib import importlib
 import numpy as np
 import pandas as pd
 import networkx as nx
@@ -239,6 +240,11 @@ class IsLockChamber(IsLockChamberOperator, OnEdge, HasResource, HasLength, Ident
             self.water_level = wlev_series
             self.water_level_init = water_level_init
         if self.has_salinity:
+            if importlib.util.find_spec("pyzsf") is None:
+                raise ImportError(
+                    "Salt intrusion calculations need `pip install opentnsim[zsf]`."
+                )
+
             time_series = pd.date_range(
                 time, pd.Timestamp(self.env.simulation_stop), freq=pd.Timedelta(seconds=self.time_step))
             sal_series = hydromanager._get_interpolated_hydrodynamic_series(np.array(time_series), self.gate_open_at_node,"Salinity", )
