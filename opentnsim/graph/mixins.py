@@ -487,13 +487,13 @@ class FIS:
 
         fname = "fis_cache\\{}.pkl".format("FIS")
         if os.path.exists(fname):
-            print("I am loading cached network")
+            logger.info("Loading cached FIS network")
             with open(fname, "rb") as pkl_file:
                 graph = pickle.load(pkl_file)
                 pkl_file.close()
 
         else:
-            print("I am getting new network")
+            logger.info("Getting new FIS network")
             graph = FIS.load_fis_network(url)
 
             os.makedirs(os.path.dirname(fname), exist_ok=True)

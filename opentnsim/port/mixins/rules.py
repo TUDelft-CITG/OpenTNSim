@@ -476,7 +476,7 @@ class RuleEngine:
                 condition = f"{INDENT}{condition_name} (source not available)"
             output.append(f"{header}\n{condition}")
 
-        print("\n\n".join(output))
+        return "\n\n".join(output)
 
 
 def describe_policy(policy):

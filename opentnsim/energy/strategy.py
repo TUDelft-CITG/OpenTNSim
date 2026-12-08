@@ -43,6 +43,7 @@ import pandas as pd
 import scipy.optimize
 import tqdm
 
+import warnings
 logger = logging.getLogger(__name__)
 
 
@@ -347,7 +348,11 @@ def get_upperbound_for_power2v_optim(vessel, width, depth, margin=0, bounds=(0, 
     if diff_at_min < 0:
         # This means required power is *already* > installed power at min velocity.
         # The vessel cannot move at this speed.
-        print(f"Warning: Required power exceeds installed power at min velocity ({v_min} m/s).")
+        warnings.warn(
+            f"Required power exceeds installed power at min velocity ({v_min} m/s).",
+            UserWarning,
+            stacklevel=2,
+        )
         return 0.0
 
     # 3. Check the power difference at the upper bound (grounding_v)
@@ -377,7 +382,11 @@ def get_upperbound_for_power2v_optim(vessel, width, depth, margin=0, bounds=(0, 
     else:
         # Solver failed, which is rare for brentq with a valid bracket.
         # Fallback to a safe value.
-        print(f"Warning: Power-velocity solver did not converge. Returning 0.")
+        warnings.warn(
+            "Power-velocity solver did not converge. Returning 0.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
         return 0.0
 
 def get_upperbound_for_power2v(vessel, width, depth, margin=0, bounds=(0, 20)):

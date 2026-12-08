@@ -30,6 +30,9 @@ from opentnsim.graph.utils import (
     get_sailing_distance,
 )
 
+import logging
+logger = logging.getLogger(__name__)
+
 
 def lighten_color(color, alpha):
     """
@@ -1946,14 +1949,14 @@ def plot_vessel_arrival_timeline(berth):
         vessel_logbook = pd.DataFrame(vessel.logbook)
 
         if vessel_logbook.empty:
-            print(f"No logbook entries for vessel {vessel_id}")
+            logger.info("No logbook entries for vessel %s", vessel_id)
             continue
 
         # Isolate and aggregate events
         events = isolate_events(vessel_logbook)
 
         if events.empty:
-            print(f"No events found for vessel {vessel_id}")
+            logger.info("No events found for vessel %s", vessel_id)
             continue
 
         events = events.copy()
@@ -1999,7 +2002,7 @@ def plot_vessel_arrival_timeline(berth):
 
     # Create interactive Gantt chart
     if plot_df.empty:
-        print(f'No vessels scheduled at berth "{berth.name}"')
+        logger.info('No vessels scheduled at berth "%s"', berth.name)
 
         fig = go.Figure()
         fig.update_layout(
@@ -2688,7 +2691,7 @@ def create_tidal_window_animation(vessel, route):
     start = timer.time()
     total_frames = len(time)
 
-    print(f"Saving to: {output_file}", flush=True)
+    logger.info("Saving to: %s", output_file)
 
     with tqdm(
         total=total_frames,
@@ -2708,12 +2711,12 @@ def create_tidal_window_animation(vessel, route):
             progress_callback=progress_callback
         )
 
-    print(
-        f"Finished in {timer.time() - start:.1f} seconds"
+    logger.info(
+        "Finished in %f seconds", timer.time() - start
     )
 
-    print(
-        f"File size: {os.path.getsize(output_file) / 1e6:.2f} MB"
+    logger.info(
+        "File size: %f MB", os.path.getsize(output_file) / 1e6
     )
 
     plt.close(fig)
