@@ -1,11 +1,10 @@
 """Contains the mixin for lock chambers. Also contains the parent class LockChamberOperatior."""
 import datetime
 import math
-from envs.emission_assignment.Lib import importlib
+from importlib import util
 import numpy as np
 import pandas as pd
-import networkx as nx
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString
 
 from opentnsim.constants import knots
 from opentnsim.core import HasResource, Identifiable, Log, HasLength, ExtraMetadata, Locatable
@@ -240,7 +239,7 @@ class IsLockChamber(IsLockChamberOperator, OnEdge, HasResource, HasLength, Ident
             self.water_level = wlev_series
             self.water_level_init = water_level_init
         if self.has_salinity:
-            if importlib.util.find_spec("pyzsf") is None:
+            if util.find_spec("pyzsf") is None:
                 raise ImportError(
                     "Salt intrusion calculations need `pip install opentnsim[zsf]`."
                 )
