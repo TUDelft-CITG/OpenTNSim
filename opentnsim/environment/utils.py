@@ -1,6 +1,5 @@
 import pandas as pd
 import numpy as np
-import datetime
 import xarray as xr
 from pyproj import Transformer
 from shapely.geometry import Point
