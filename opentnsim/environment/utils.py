@@ -13,11 +13,11 @@ def check_hydrodynamic_data_coordinates(hydrodynamic_data):
     accepted_coordinates = ['STATION','TIME','LAYER']
     for coordinate in list(hydrodynamic_data.coords):
         if coordinate not in accepted_coordinates:
-            ValueError(f"Data coordinate {coordinate} is not supported, only {accepted_coordinates} are supported")
+            raise ValueError(f"Data coordinate {coordinate} is not supported, only {accepted_coordinates} are supported")
     if 'STATION' not in list(hydrodynamic_data.coords):
-        ValueError(f"Missing ''STATION'' coordinate in data.")
+        raise ValueError(f"Missing ''STATION'' coordinate in data.")
     if 'TIME' not in list(hydrodynamic_data.coords):
-        ValueError(f"Missing ''TIME'' coordinate in data.")
+        raise ValueError(f"Missing ''TIME'' coordinate in data.")
 
 
 def check_hydrodynamic_data_variables(hydrodynamic_data):
@@ -31,16 +31,16 @@ def check_hydrodynamic_data_temporal_coverage(env, hydrodynamic_data):
     time = hydrodynamic_data.TIME.values
     time_min, time_max = time.min(),time.max()
     if time_min > np.datetime64(env.simulation_start):
-        ValueError(f"There is no available data starting at the simulation start time ''{env.simulation_start}''.")
+        raise ValueError(f"There is no available data starting at the simulation start time ''{env.simulation_start}''.")
     elif time_max < np.datetime64(env.simulation_stop):
-        ValueError(f"There is no available data until the simulation stop time ''{env.simulation_stop}''.")
+        raise ValueError(f"There is no available data until the simulation stop time ''{env.simulation_stop}''.")
 
 
 def check_hydrodynamic_data_spatial_coverage(graph, hydrodynamic_data):
     stations = hydrodynamic_data.STATION.values
     for node in graph.nodes:
         if node not in stations:
-            ValueError(f"There is no data for node ''{node}''.")
+            raise ValueError(f"There is no data for node ''{node}''.")
 
 
 def transpose_data_in_accepted_order(hydrodynamic_data):
