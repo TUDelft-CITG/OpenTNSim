@@ -52,15 +52,6 @@ def test_islockwaitingarea_init(env, graph):
     assert waiting_area.resource.capacity == 1000000
 
 
-@pytest.mark.skip(reason="Does not exist yet")
-def test_islocklineuparea_init(env, graph):
-    env.graph = graph
-    lineup_area = IsLockLineUpArea(
-        name="lineup", start_node="A", end_node="B", lineup_area_length=100, distance_from_start_edge=10, env=env
-    )
-    assert lineup_area.name == "lineup"
-
-
 def test_islockchamber_init(env, graph):
     env.graph = graph
 
