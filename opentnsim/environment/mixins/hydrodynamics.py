@@ -1,8 +1,7 @@
-# config.py
 import numpy as np
 import xarray as xr
 from opentnsim.core import SimpyObject
-import datetime
+
 
 class HydrodynamicDataManager:
     """
@@ -28,6 +27,28 @@ class HydrodynamicDataManager:
             cls._instance.station_data_cache = {}
 
         return cls._instance
+
+    def _get_array(self, name):
+        """Get a (small) variable or coordinate, e.g. "TIME" or "STATION", as numpy array."""
+        return np.asarray(self.hydrodynamic_data[name])
+
+    def _get_station_row(self, hydrodynamic_property, station_index):
+        """Get the data of one property at one station as numpy array.
+
+        The station is selected before the conversion, so a lazily loaded
+        dataset only reads the data of that station."""
+        return np.asarray(self.hydrodynamic_data[hydrodynamic_property][station_index])
+
+    def _require_station_index(self, node):
+        """Get the station index of a node, raise a KeyError if it is not available."""
+        station_index = self._get_station_index_of_hydrodynamic_data(node)
+
+        if station_index is None:
+            raise KeyError(
+                f"Station '{node}' not found in hydrodynamic data."
+            )
+
+        return station_index
 
     def get_station_data(self, station, parameter):
         """
@@ -59,21 +80,9 @@ class HydrodynamicDataManager:
             return self.station_data_cache[station][parameter]
 
         # Fallback for properties not included in the cache
-        station_index = self._get_station_index_of_hydrodynamic_data(
-            station
-        )
+        station_index = self._require_station_index(station)
 
-        if station_index is None:
-            raise KeyError(
-                f"Station '{station}' not found in hydrodynamic data."
-            )
-
-        if isinstance(self.hydrodynamic_data, xr.Dataset):
-            return self.hydrodynamic_data[parameter.title()][
-                station_index
-            ].values
-
-        return self.hydrodynamic_data[parameter.title()][station_index]
+        return self._get_station_row(parameter.title(), station_index)
 
     def get_water_level(self, station):
         """Get the water level time series for a station."""
@@ -119,13 +128,8 @@ class HydrodynamicDataManager:
             return np.array([], dtype=np.int64)
 
         if self.hydrodynamic_times is None:
-            if isinstance(self.hydrodynamic_data, xr.Dataset):
-                times = self.hydrodynamic_data["TIME"].values
-            else:
-                times = self.hydrodynamic_data["TIME"]
-
-            self.hydrodynamic_times = np.asarray(
-                times
+            self.hydrodynamic_times = self._get_array(
+                "TIME"
             ).astype("datetime64[ns]")
 
         if self.hydrodynamic_times_ns is None:
@@ -148,20 +152,17 @@ class HydrodynamicDataManager:
         if self.hydrodynamic_data is None:
             return None
 
-        if isinstance(self.hydrodynamic_data, xr.Dataset):
-            stations = self.hydrodynamic_data["STATION"].values
-        else:
-            stations = self.hydrodynamic_data["STATION"]
-
-        indices = np.flatnonzero(np.asarray(stations) == node)
+        indices = np.flatnonzero(self._get_array("STATION") == node)
 
         if len(indices) == 0:
             return None
 
-        return int(indices[0])    
+        return int(indices[0])
 
     def _get_hydrodynamic_data_value(self, time, node, hydrodynamic_property):
         """Gets the interpolated value of a hydrodynamic property at a certain time and node
+
+        Outside the time range of the data the first/last value is used.
 
         Parameters
         ----------
@@ -177,29 +178,12 @@ class HydrodynamicDataManager:
         value : float
             the interpolated value of a hydrodynamic property at the specified time and node
         """
-        value = np.nan
         if self.hydrodynamic_data is None:
-            return value
+            return np.nan
 
-        # convert time to float for interpolation
-        time_float = np.datetime64(time, 's').astype(float)
-
-        # get station index
-        station_index = self._get_station_index_of_hydrodynamic_data(node)
-
-        # get time series
-        H_time = self.hydrodynamic_data['TIME'].values.astype('datetime64[s]').astype(float)
-
-        # get data series at that station
-        if isinstance(self.hydrodynamic_data, xr.Dataset):
-            data_series = self.hydrodynamic_data[hydrodynamic_property][station_index, :].values
-        else:
-            data_series = self.hydrodynamic_data[hydrodynamic_property][station_index, :]
-
-        # interpolate in time
-        value = np.interp(time_float, H_time, data_series)
-
-        return value
+        return self._get_interpolated_hydrodynamic_series(
+            time, node, hydrodynamic_property, allow_extrapolation=True
+        )[0]
 
     def get_water_depth_at_simulation_time(
         self,
@@ -232,9 +216,8 @@ class HydrodynamicDataManager:
         mbl_array = self.station_data_cache[station]['Nautical depth']
 
         # Convert simulation time to integer nanoseconds
-        current_time_ns = np.datetime64(
-            datetime.datetime.fromtimestamp(simulation_time),
-            "ns",
+        current_time_ns = simulation_time_to_datetime64(
+            simulation_time
         ).astype(np.int64)
 
         # Get cached integer timestamps
@@ -244,21 +227,11 @@ class HydrodynamicDataManager:
             raise ValueError("No hydrodynamic timestamps available.")
 
         # Find nearest timestamp
-        time_index = np.searchsorted(time_array, current_time_ns)
-
-        if time_index == len(time_array):
-            time_index -= 1
-
-        elif time_index > 0:
-            if (
-                current_time_ns - time_array[time_index - 1]
-                < time_array[time_index] - current_time_ns
-            ):
-                time_index -= 1
+        time_index = get_nearest_time_index(time_array, current_time_ns)
 
         water_level = water_level_array[time_index]
         MBL = mbl_array[time_index]
-        
+
         return MBL, water_level, water_level - MBL
 
     def _get_time_index_of_hydrodynamic_data(self, time):
@@ -266,8 +239,7 @@ class HydrodynamicDataManager:
 
         Parameters
         ----------
-        env : Simpy.Environment
-            the simulation environment (to access the hydrodynamic data).
+        time : np.datetime64
             the time
 
         Returns
@@ -278,14 +250,7 @@ class HydrodynamicDataManager:
         if self.hydrodynamic_data is None:
             return None
 
-        # determine the time_index
-        time = np.datetime64(time)
-        if isinstance(self.hydrodynamic_data, xr.Dataset):
-            time_index = np.absolute(self.hydrodynamic_data["TIME"].values - time).argmin()
-        else:
-            time_index = np.absolute(self.hydrodynamic_data["TIME"] - time).argmin()
-
-        return time_index
+        return get_nearest_time_index(self._get_array("TIME"), time)
 
     def _get_hydrodynamic_data_series(self, time, node, hydrodynamic_property):
         """Gets the time series of a hydrodynamic property at a certain node from a certain time onwards
@@ -304,28 +269,23 @@ class HydrodynamicDataManager:
         series : float
             the time series of a hydrodynamic property at the specified node from the specified time onwards
         """
-        series = np.array([])
         if self.hydrodynamic_data is None:
-            return series
+            return np.array([])
 
         # determine the time_index and station_index
         time_index = self._get_time_index_of_hydrodynamic_data(time)
-        station_index = self._get_station_index_of_hydrodynamic_data(node)
+        station_index = self._require_station_index(node)
 
-        # determine the property
-        if isinstance(self.hydrodynamic_data, xr.Dataset):
-            series = self.hydrodynamic_data[hydrodynamic_property][station_index][time_index:].values.copy()
-        else:
-            series = self.hydrodynamic_data[hydrodynamic_property][station_index][time_index:].copy()
-
-        return series
-
+        return self._get_station_row(
+            hydrodynamic_property, station_index
+        )[time_index:].copy()
 
     def _get_interpolated_hydrodynamic_series(
             self,
             target_times,
             node,
             hydrodynamic_property,
+            allow_extrapolation=False,
     ):
         """
         Interpolates a hydrodynamic time series onto a new set of timestamps.
@@ -339,56 +299,44 @@ class HydrodynamicDataManager:
         hydrodynamic_property : str
             Property name (e.g. "Water level", "Current velocity", "Salinity")
         allow_extrapolation : bool, optional
-            If False, raises an error when target_times fall outside original range
+            If False (default), raises an error when target_times fall outside the original
+            range. If True, the first/last value is used outside the range.
 
         Returns
         -------
         interpolated_series : np.ndarray
             Interpolated values at target_times
         """
-        if not isinstance(target_times, np.ndarray):
-            if not isinstance(target_times, list):
-                target_times = [target_times]
-            target_times = np.array(target_times)
-
         if self.hydrodynamic_data is None:
             return np.array([])
 
-        # Get station index
-        station_index = self._get_station_index_of_hydrodynamic_data(node)
+        station_index = self._require_station_index(node)
 
-        # Extract original time + data
-        if hasattr(self.hydrodynamic_data, "coords"):  # xarray
-            original_times = self.hydrodynamic_data.coords["TIME"].values
-            series = self.hydrodynamic_data[hydrodynamic_property][station_index].values
-        else:
-            original_times = self.hydrodynamic_data["TIME"]
-            series = self.hydrodynamic_data[hydrodynamic_property][station_index]
-
-        # Convert datetime64 → float (ns since epoch) for interpolation
-        original_times_num = original_times.astype("datetime64[ns]").astype(np.int64)
-        target_times_num = target_times.astype("datetime64[ns]").astype(np.int64)
-
-        # Bounds checking
-        t_min, t_max = original_times_num.min(), original_times_num.max()
-        if target_times_num.min() < t_min or target_times_num.max() > t_max:
-            raise ValueError("Extrapolating outside original time range.")
-
-        # Interpolation
-        interpolated_series = np.interp(
-            target_times_num,
-            original_times_num,
-            series
+        return np.atleast_1d(
+            interpolate_in_time(
+                self._get_array("TIME"),
+                self._get_station_row(hydrodynamic_property, station_index),
+                target_times,
+                allow_extrapolation=allow_extrapolation,
+            )
         )
-        return interpolated_series
 
+
+# This import is placed after the manager on purpose: opentnsim.environment.utils imports
+# HydrodynamicDataManager from this module (circular import).
 from opentnsim.environment.utils import (
+    ACCEPTED_HYDRODYNAMIC_VARIABLES,
+    build_station_data_cache,
     check_hydrodynamic_data_coordinates,
     check_hydrodynamic_data_variables,
     check_hydrodynamic_data_temporal_coverage,
+    get_nearest_time_index,
+    interpolate_in_time,
     precompute_station_mapping,
+    simulation_time_to_datetime64,
     transpose_data_in_accepted_order,
 )
+
 
 class HydrodynamicData(SimpyObject):
 
@@ -417,6 +365,10 @@ class HydrodynamicData(SimpyObject):
 
         hydro_manager.hydrodynamic_data = hydrodynamic_data
 
+        # The manager is a singleton: forget the timestamps of previously loaded data
+        hydro_manager.hydrodynamic_times = None
+        hydro_manager.hydrodynamic_times_ns = None
+
         # Precompute time array
         hydro_manager.time_array = (
             hydrodynamic_data["TIME"].values
@@ -424,39 +376,16 @@ class HydrodynamicData(SimpyObject):
             .astype(np.int64)
         )
 
-        hydro_manager.station_data_cache = {}
+        hydro_manager.station_data_cache = build_station_data_cache(
+            hydrodynamic_data
+        )
 
-        accepted_vars = [
-            "Water level",
-            "Current velocity",
-            "Current direction",
-            "Nautical depth",
-            "Salinity",
-            "Temperature",
-        ]
-
-        stations = hydrodynamic_data["STATION"].values
-
-        available_vars = {
-            var: hydrodynamic_data[var].values
-            if var in hydrodynamic_data.data_vars
-            else None
-            for var in accepted_vars
-        }
-
-        hydro_manager.station_data_cache = {
-            station: {
-                var: values[i] if values is not None else None
-                for var, values in available_vars.items()
-            }
-            for i, station in enumerate(stations)
-        }
-
-        hydro_manager.cached_parameters = list(available_vars.keys())
+        hydro_manager.cached_parameters = list(
+            ACCEPTED_HYDRODYNAMIC_VARIABLES
+        )
 
         # Precompute node-to-station mapping
         precompute_station_mapping(
             hydro_manager,
             self.env.graph
         )
-        

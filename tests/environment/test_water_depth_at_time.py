@@ -44,7 +44,7 @@ class TestWaterDepthAtSimulationTime:
     @pytest.mark.parametrize("hour,minute,idx", [
         (2, 10, 2),   # closer to previous
         (2, 40, 3),   # closer to next
-        (2, 30, 3),   # tie -> later timestamp (documents current behaviour)
+        (2, 30, 2),   # tie -> earlier timestamp (same rule as utils.get_nearest_time_index)
     ])
     def test_nearest_timestamp(self, m, hour, minute, idx):
         _, wl, _ = m.get_water_depth_at_simulation_time("node_a", ts(hour, minute))
