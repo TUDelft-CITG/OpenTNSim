@@ -1,17 +1,14 @@
-Introduction
-============
+# Introduction
 
-Open source Transport Network Simulation
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+## Open source Transport Network Simulation
 
 OpenTNSim is a python package for the investigation of traffic behaviour
 on networks. It can be used to investigate how water transport chains
 interact with the waterway network and its infrastructure. Simulations
-can be used  to compare the consequences of traffic scenarios and network
+can be used to compare the consequences of traffic scenarios and network
 configurations.
 
-Book overview
-~~~~~~~~~~~~~
+## Book overview
 
 For the design and optimization of port water areas and inland
 waterways, simulation can be a helpful tool. While simulations are not
@@ -50,17 +47,16 @@ waterways. Due to its open-source nature, OpenTNSim facilitates an
 environment where connections with external data, models and tools can
 be made, such as digital twins.
 
+## Goals
 
-Goals
-~~~~~
 The learning goals of this book are:
+
 1. Learn the basics of OpenTNSim
 2. Learn how to apply real-life data in OpenTNSim
 3. Learn how to make more advanced simulations
 4. Learn how to retrieve emissions and energy usage data
 
-Context / OpenCLSim
-~~~~~~~~~~~~~~~~~~~
+## Context / OpenCLSim
 
 OpenTNSim is an open-source Python package which is an adaptation of
 the OpenCLSim package. OpenCLSim was developed by the Ports and
@@ -73,7 +69,7 @@ Simulation of real-world processes requires a representation of the
 real-world system and a way to represent the different processes in such
 a system. More importantly, the simulation of real-world processes
 requires a way to incorporate congestion and delay as these are
-unavoidable in in real life. OpenCLSim (and OpenTNSim) utilises the
+unavoidable in real life. OpenCLSim (and OpenTNSim) utilises the
 SimPy package for this kind of event simulation. SimPy revolves around
 the passing fixed periods of time that represent different processes
 [ref Team Simpy]. The outcome of a such a process can be either a
