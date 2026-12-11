@@ -65,6 +65,10 @@ def add_energy_attributes_to_eventtable(df, objs):
         # the object found in the list
         obj = next((x for x in objs if x.id == row["object id"]), None)
 
+        # events that did not finish (no stop location) have no edge, so no energy can be computed for them
+        if row["stop location"] is None or pd.isna(row["stop time"]):
+            continue
+
         # get the depth from the edge sailed in the event (and check if squat effects
         # need to be considered
         if "waterdepth (m)" not in row or pd.isna(row["waterdepth (m)"]):
