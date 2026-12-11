@@ -1,11 +1,11 @@
 from openclsim.core import Identifiable, Locatable, Log, SimpyObject
 
-from .container import HasContainer
-from .misc import ExtraMetadata, Neighbours
-from .movable import ContainerDependentMovable, Movable, Routable, Routeable
-from .resource import HasResource
-from .vessel_properties import HasLength, HasLoad, VesselProperties
-from . import logutils, plotutils
+from .mixins.container import HasContainer
+from .mixins.movable import ContainerDependentMovable, Movable, Routable, Routeable
+from .mixins.resource import HasResource, HasLength, PriorityFilterStore
+from .mixins.vessel_properties import HasLoad, VesselProperties
+from .mixins.misc import ExtraMetadata, Neighbours
+from . import logutils, visualizations
 
 __all__ = [
     "Identifiable",
@@ -21,8 +21,9 @@ __all__ = [
     "Routeable",
     "HasResource",
     "HasLength",
+    "PriorityFilterStore"
     "HasLoad",
     "VesselProperties",
     "logutils",
-    "plotutils",
+    "visualizations",
 ]

@@ -5,6 +5,14 @@ Most functions are called by the ConsumesEnergy mixin.
 
 # %% IMPORT DEPENDENCIES
 # generic
+#
+import collections
+import functools
+import scipy.optimize
+
+# OpenTNSim
+import opentnsim
+
 import logging
 import numpy as np
 
@@ -103,7 +111,8 @@ def calculate_max_sinkage(v, h_0, T, B, C_B, width):
         raise ValueError(f"Width of the fairway ({width}) should be larger than " f"the beam of the vessel ({B})")
 
     # calculate the maximum sinkage
-    return (C_B * ((B * T) / (width * h_0)) ** 0.81) * ((v * 1.94) ** 2.08) / 20
+    sinkage = (C_B * ((B * T) / (width * h_0)) ** 0.81) * ((v * 1.94) ** 2.08) / 20
+    return sinkage
 
 
 def calculate_properties(C_B, L, B, T, bulbous_bow, C_BB):
@@ -160,7 +169,6 @@ def calculate_properties(C_B, L, B, T, bulbous_bow, C_BB):
     """
 
     # TODO: add properties for seagoing ships with bulbs
-
     # (Van Koningsveld et al (2023) - Part IV Eq 5.9, 5.10 and below Eq 5.12)
     C_M = 1.006 - 0.0056 * C_B ** (-3.56)  # Midship section coefficient (Eq 5.9)
     C_WP = (1 + 2 * C_B) / 3  # Waterplane coefficient (Eq 5.10)
@@ -206,10 +214,14 @@ def calculate_properties(C_B, L, B, T, bulbous_bow, C_BB):
     T_F = T  # Forward draught of the vessel [m]
     h_B = 0.2 * T  # Position of the centre of the transverse area [m]
 
-    return C_M, C_WP, C_P, delta, lcb, L_R, A_T, A_BT, S, S_APP, S_B, T_F, h_B
+    names = ["C_M", "C_WP", "C_P", "delta", "lcb", "L_R", "A_T", "A_BT", "S",
+             "S_APP", "S_B", "T_F", "h_B"]
+    vessel_energy_properties = collections.namedtuple("VesselEnergyProperties", names)
+    result = vessel_energy_properties(C_M=C_M, C_WP=C_WP, C_P=C_P, delta=delta, lcb=lcb, L_R=L_R, A_T=A_T, A_BT=A_BT, S=S, S_APP=S_APP, S_B=S_B, T_F=T_F, h_B=h_B)
+    return result
 
 
-def calculate_frictional_resistance(v, h_0, L, nu, T, S, S_B, rho):
+def calculate_frictional_resistance(v, h_0, L, nu, T, S, S_B, rho, *args, **kwargs):
     """
     Calculate the frictional resistance of a vessel.
 
@@ -272,24 +284,34 @@ def calculate_frictional_resistance(v, h_0, L, nu, T, S, S_B, rho):
 
     # Friction coefficient based on CFD computations of Zeng et al. (2018), in deep
     # water --> Van Koningsveld et al (2023) - Eq 5.3
-    Cf_deep = 0.08169 / ((np.log10(R_e) - 1.717) ** 2)
+    Cf_deep = 0.
+    if R_e:
+        Cf_deep = 0.08169 / ((np.log10(R_e) - 1.717) ** 2)
     assert not isinstance(Cf_deep, complex), f"Cf_deep should not be complex: {Cf_deep}"
 
     # Friction coefficient based on CFD computations of Zeng et al. (2018), taking into
     # account shallow water effects --> Van Koningsveld et al (2023) - Eq 5.4
-    Cf_shallow = (0.08169 / ((np.log10(R_e) - 1.717) ** 2)) * (1 + (0.003998 / (np.log10(R_e) - 4.393)) * (D / L) ** (-1.083))
+    Cf_shallow = 0.
+    if R_e:
+        Cf_shallow = (0.08169 / ((np.log10(R_e) - 1.717) ** 2)) * (1 + (0.003998 / (np.log10(R_e) - 4.393)) * (D / L) ** (-1.083))
     assert not isinstance(Cf_shallow, complex), f"Cf_shallow should not be complex: {Cf_shallow}"
 
     # Friction coefficient in deep water according to ITTC-1957 curve
     # Van Koningsveld et al (2023) - Eq 5.6
-    Cf_0 = 0.075 / ((np.log10(R_e) - 2) ** 2)
+    Cf_0 = 0.
+    if R_e:
+        Cf_0 = 0.075 / ((np.log10(R_e) - 2) ** 2)
 
     # 'a' is the coefficient needed to calculate the Katsui friction coefficient
     # Van Koningsveld et al (2023) - below Eq 5.7
-    a = 0.042612 * np.log10(R_e) + 0.56725
+    a = 0.56725
+    if R_e:
+        a = 0.042612 * np.log10(R_e) + 0.56725
 
     # Van Koningsveld et al (2023) - Eq 5.7
-    Cf_Katsui = 0.0066577 / (np.log10(R_e) - 4.3762) ** a
+    Cf_Katsui = 0.
+    if R_e:
+        Cf_Katsui = 0.0066577 / (np.log10(R_e) - 4.3762) ** a
 
     # The average velocity underneath the ship, taking into account the shallow water
     # effect. This calculation is to get V_B, which will be used in the following Cf
@@ -311,7 +333,9 @@ def calculate_frictional_resistance(v, h_0, L, nu, T, S, S_B, rho):
     else:
         # calculate Friction coefficient C_f for shallow water:
         # Van Koningsveld et al (2023) - Eq 5.5
-        C_f = Cf_0 + (Cf_shallow - Cf_Katsui) * (S_B / S) * (V_B / v) ** 2
+        C_f = 0.
+        if v:
+            C_f = Cf_0 + (Cf_shallow - Cf_Katsui) * (S_B / S) * (V_B / v) ** 2
         logger.debug("now i am in the shallow loop")
     assert not isinstance(C_f, complex), f"C_f should not be complex: {C_f}"
 
@@ -320,10 +344,16 @@ def calculate_frictional_resistance(v, h_0, L, nu, T, S, S_B, rho):
     R_f = (0.5 * rho * (v**2) * C_f * S) / 1000
     assert not isinstance(R_f, complex), f"R_f should not be complex: {R_f}"
 
-    return R_f, C_f, R_e, Cf_deep, Cf_shallow, Cf_0, Cf_Katsui, V_B, D, a
+    names = ["R_f", "C_f", "R_e", "Cf_deep", "Cf_shallow", "Cf_0", "Cf_Katsui", "V_B", "D", "a"]
+    frictional_resisistance_properties = collections.namedtuple("FrictionalResistanceProperties", names)
+
+    result = frictional_resisistance_properties(
+        R_f, C_f, R_e, Cf_deep, Cf_shallow, Cf_0, Cf_Katsui, V_B, D, a
+    )
+    return result
 
 
-def calculate_viscous_resistance(c_stern, B, L, T, L_R, C_P, R_f, delta):
+def calculate_viscous_resistance(c_stern, B, L, T, L_R, C_P, R_f, delta, *args, **kwargs):
     """
     Calculate the viscous resistance of a vessel.
 
@@ -372,11 +402,12 @@ def calculate_viscous_resistance(c_stern, B, L, T, L_R, C_P, R_f, delta):
     ) * ((1 - C_P) ** (-0.604))
 
     R_f_one_k1 = R_f * one_k1
+    viscous_resistance_properties = collections.namedtuple("ViscousResistanceProperties", ["c_14", "one_k1", "R_f_one_k1"])
+    result = viscous_resistance_properties(c_14=c_14, one_k1=one_k1, R_f_one_k1=R_f_one_k1)
+    return result
 
-    return c_14, one_k1, R_f_one_k1
 
-
-def calculate_appendage_resistance(v, rho, S_APP, one_k2, C_f):
+def calculate_appendage_resistance(v, rho, S_APP, one_k2, C_f, *args, **kwargs):
     """
     Calculate the frictional resistance resulting from the wetted area of appendages.
     This function computes the appendage resistance (R_APP) in kilonewtons (kN) based
@@ -411,7 +442,7 @@ def calculate_appendage_resistance(v, rho, S_APP, one_k2, C_f):
     return R_APP
 
 
-def karpov(v, h_0, g, T):
+def karpov(v, h_0, g, T, *args, **kwargs):
     """
     Calculate the corrected velocity and alpha coefficient using the Karpov method.
     The Karpov method applies a correction factor (alpha_xx) to the velocity based on
@@ -524,16 +555,19 @@ def karpov(v, h_0, g, T):
 
     V_2 = v / alpha_xx
 
-    return F_rh, V_2, alpha_xx
+    karpov_properties = collections.namedtuple("KarpovProperties", ["F_rh", "V_2", "alpha_xx"])
+    result = karpov_properties(F_rh=F_rh, V_2=V_2, alpha_xx=alpha_xx)
+    return result
 
 
-def calculate_wave_resistance(V_2, h_0, g, T, L, B, C_P, C_WP, lcb, L_R, A_T, C_M, delta, rho):
+def calculate_wave_resistance(
+        V_2, g, T, L, B, C_P, C_WP, lcb, L_R, A_T, C_M, delta, rho, *args, **kwargs):
     """
     Calculate the wave resistance and related hydrodynamic coefficients for a ship.
 
     Parameters
     ----------
-    V_2v : float
+    V_2 : float
         Karpov corrected ship speed relative to water (m/s).
     h_0 : float
         Water depth (m).
@@ -645,18 +679,54 @@ def calculate_wave_resistance(V_2, h_0, g, T, L, B, C_P, C_WP, lcb, L_R, A_T, C_
     # Van Koningsveld et al (2023) - Part IV Table 5.1
     m_1 = 0.0140407 * (L / T) - 1.75254 * ((delta) ** (1 / 3) / L) - 4.79323 * (B / L) - c_16
     # Van Koningsveld et al (2023) - Part IV Table 5.1
-    m_2 = c_15 * (C_P**2) * np.exp((-0.1) * (F_rL ** (-2)))
+    m_2 = 0.
+    if C_P and F_rL:
+        m_2 = c_15 * (C_P**2) * np.exp((-0.1) * (F_rL ** (-2)))
 
     # Van Koningsveld et al (2023) - Part IV Eq 5.16
     # Segers (2019) distinguishes multiple Froude classes (Section 3.2.5 and Appendix C - C.2).
     # for all reasonable combinations of ship lengths and speeds, inland ships always fall in the
     # F_n,V_2 < 0.4 class
-    R_W = c_1 * c_2 * c_5 * delta * rho * g * np.exp(m_1 * (F_rL ** (-0.9)) + m_2 * np.cos(lmbda * (F_rL ** (-2)))) / 1000  # kN
+    R_W = 0.
+    if F_rL:
+        R_W = c_1 * c_2 * c_5 * delta * rho * g * np.exp(m_1 * (F_rL ** (-0.9)) + m_2 * np.cos(lmbda * (F_rL ** (-2)))) / 1000  # kN
 
-    return F_rL, i_E, c_1, c_2, c_5, c_7, c_15, c_16, lmbda, m_1, m_2, R_W
+    wave_resistance_properties = collections.namedtuple(
+        "WaveResistanceProperties",
+        [
+            "F_rL",
+            "i_E",
+            "c_1",
+            "c_2",
+            "c_5",
+            "c_7",
+            "c_15",
+            "c_16",
+            "lmbda",
+            "m_1",
+            "m_2",
+            "R_W",
+        ],
+    )
+    result = wave_resistance_properties(
+        F_rL=F_rL,
+        i_E=i_E,
+        c_1=c_1,
+        c_2=c_2,
+        c_5=c_5,  
+        c_7=c_7,
+        c_15=c_15,
+        c_16=c_16,
+        lmbda=lmbda,
+        m_1=m_1,
+        m_2=m_2,
+        R_W=R_W,
+    )   
+    return result
 
 
-def calculate_residual_resistance(V_2, g, A_T, B, C_WP, rho, T, L, C_B, S, T_F, h_B, A_BT, bulbous_bow):
+def calculate_residual_resistance(
+        V_2, g, A_T, B, C_WP, rho, T, L, C_B, S, T_F, h_B, A_BT, bulbous_bow, *args, **kwargs):
     """
     Calculate the residual resistance of a ship, which includes the resistance due to
     the immersed transom, model-ship correlation resistance, and bulbous bow resistance.
@@ -757,10 +827,40 @@ def calculate_residual_resistance(V_2, g, A_T, B, C_WP, rho, T, L, C_B, S, T_F, 
 
     R_res = R_TR + R_A + R_B
 
-    return F_nT, c_6, R_TR, c_4, c_2, C_A, R_A, F_ni, P_B, R_B, R_res
+    residual_resistance_properties = collections.namedtuple(
+        "ResidualResistanceProperties",
+        [
+            "F_nT",
+            "c_6",
+            "R_TR",
+            "c_4",
+            "c_2",
+            "C_A",
+            "R_A",
+            "F_ni",
+            "P_B",
+            "R_B",
+            "R_res",
+        ],
+    )
+    result = residual_resistance_properties(
+        F_nT=F_nT,  
+        c_6=c_6,
+        R_TR=R_TR,
+        c_4=c_4,
+        c_2=c_2,
+        C_A=C_A,
+        R_A=R_A,
+        F_ni=F_ni,
+        P_B=P_B,
+        R_B=R_B,
+        R_res=R_res,
+    )       
+    return result
 
 
-def calculate_total_resistance(v, g, h_0, C_B, L, B, T, bulbous_bow, C_BB, nu, rho, c_stern, one_k2):
+def calculate_total_resistance(
+        v, g, h_0, C_B, L, B, T, bulbous_bow, C_BB, nu, rho, c_stern, one_k2, *args, **kwargs):
     """
     Calculate the total resistance of a ship, which includes frictional, viscous,
     appendage, wave, and residual resistance components.
@@ -821,10 +921,9 @@ def calculate_total_resistance(v, g, h_0, C_B, L, B, T, bulbous_bow, C_BB, nu, r
 
     # calculate the Karpov corrected velocity
     F_rh, V_2, alpha_xx = karpov(v, h_0, g, T)
-    print('Original v = {} m/s, Karpov corrected V_2 = {} m/s'.format(v, V_2))
 
     # wave resistance
-    _, _, _, _, _, _, _, _, _, _, _, R_W = calculate_wave_resistance(V_2, h_0, g, T, L, B, C_P, C_WP, lcb, L_R, A_T, C_M, delta, rho)
+    _, _, _, _, _, _, _, _, _, _, _, R_W = calculate_wave_resistance(V_2, g, T, L, B, C_P, C_WP, lcb, L_R, A_T, C_M, delta, rho)
 
     # residual resistance
     _, _, R_TR, _, _, _, R_A, _, _, R_B, _ = calculate_residual_resistance(
@@ -839,7 +938,6 @@ def calculate_total_resistance(v, g, h_0, C_B, L, B, T, bulbous_bow, C_BB, nu, r
 
 def calculate_total_power_required(
     v,
-    h_0,
     R_tot,
     F_rL,
     x,
@@ -852,6 +950,8 @@ def calculate_total_power_required(
     eta_g,
     P_hotel,
     P_installed,
+    *args, 
+    **kwargs
 ):
     """
     Calculate the total power required for a ship based on its speed, resistance,
@@ -1066,16 +1166,81 @@ def calculate_total_power_required(
 
     assert not isinstance(P_given, complex), f"P_given number should not be complex: {P_given}"
 
-    return (
-        P_e,
-        dw,
-        w,
-        t,
-        eta_h,
-        P_d,
-        P_b,
-        P_propulsion,
-        P_tot,
-        P_given,
-        P_partial,
-    )  # , eta_D
+    total_power_required_properties = collections.namedtuple(
+        "TotalPowerRequiredProperties",
+        [
+            "P_e",
+            "dw",
+            "w",
+            "t",
+            "eta_h",
+            "P_d",
+            "P_b",
+            "P_propulsion",
+            "P_tot",
+            "P_given",
+            "P_partial",
+        ],
+    )
+    result = total_power_required_properties(
+        P_e=P_e,
+        dw=dw,
+        w=w,
+        t=t,
+        eta_h=eta_h,
+        P_d=P_d,
+        P_b=P_b,
+        P_propulsion=P_propulsion,
+        P_tot=P_tot,
+        P_given=P_given,
+        P_partial=P_partial,
+    )   
+    return result
+
+
+def power2v(vessel, edge, upperbound):
+    """Compute vessel velocity given an edge and power (P_tot_given)
+
+    bounds is the limits where to look for a solution for the velocity [m/s]
+    returns velocity [m/s]
+    """
+
+    assert isinstance(vessel, opentnsim.core.VesselProperties), "vessel should be an instance of VesselProperties"
+    assert vessel.C_B is not None, "C_B cannot be None"
+
+    def seek_v_given_power(v, vessel, edge):
+        """function to optimize"""
+
+        # water depth from the edge
+        edge_info = vessel.env.graph.edges[edge]
+        h_0 = edge_info["GeneralDepth"]
+        try:
+            h_0 = vessel.calculate_h_squat(v, h_0)
+        except AttributeError:
+            # no squat available
+            pass
+        # TODO: consider precomputing a range v/h combinations for the ship before the simulation starts
+        vessel.calculate_total_resistance(v, h_0)
+
+        # compute total power given
+        P_given = vessel.calculate_total_power_required(v=v)
+        if isinstance(vessel.P_tot, complex):
+            raise ValueError(f"P tot is complex: {vessel.P_tot}")
+
+        # compute difference between power setting by captain (incl hotel) and power needed for velocity (incl hotel)
+        diff = vessel.P_tot_given - P_given  # vessel.P_tot
+        logger.debug(f"optimizing for v: {v}, P_tot_given: {vessel.P_tot_given}, P_tot {vessel.P_tot}, P_given {P_given}")
+
+        return diff**2
+
+    # fill in some of the parameters that we already know
+    fun = functools.partial(seek_v_given_power, vessel=vessel, edge=edge)
+    # lookup a minimum
+    fit = scipy.optimize.minimize_scalar(fun, bounds=(0, upperbound), method="bounded", options=dict(xatol=0.0000001))
+
+    # check if we found a minimum
+    if not fit.success:
+        raise ValueError(fit)
+    logger.debug(f"fit: {fit}")
+
+    return fit.x

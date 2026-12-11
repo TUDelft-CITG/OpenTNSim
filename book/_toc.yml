@@ -11,8 +11,8 @@ parts:
   chapters:
     - file: Command_basics
       title: Command Prompt
-    - file: Anaconda_basics
-      title: Anaconda
+    - file: Venv_basics
+      title: Virtual Environments basics
 - caption:  Basics of OpenTNSim
   chapters:
     - file: examples/0000 - Basic trip over a single edge.ipynb
@@ -30,9 +30,15 @@ parts:
     - file: examples/0102 - Energy calculation for a single edge (with current).ipynb
     - file: examples/0103 - Energy calculation along a route.ipynb
     - file: examples/0104 - In-depth energy module behaviour.ipynb
+    - file: examples/0105 - In-depth energy module independent use.ipynb
 - caption: Locking module
   chapters:
     - file: examples/0200 - About the OpenTNSim-Locking module.ipynb
+    - file: examples/0201 - Basic locking operation.ipynb
+    - file: examples/0202 - Lock IC with generator.ipynb
+    - file: examples/0203 - Lock with hydrodynamics.ipynb
+    - file: examples/0204 - Multiple locks on a route.ipynb
+    - file: examples/0206 - Lock real-world example.ipynb
 - caption: Advanced programming concepts
   chapters:
     - file: CL2022-02-script-to-program

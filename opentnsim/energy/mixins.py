@@ -5,17 +5,12 @@ This script contains the classes
     - EnergyCalculations: a class to perform energy calculations and save results in a logbook. This is not a mixin, but must be called after the simulation.
 """
 
-# %% IMPORT DEPENENDENCIES
 # generic
-import pathlib
 import logging
-import numpy as np
-import pandas as pd
 
 # OpenTNSim
-import opentnsim
-from opentnsim.graph import calculate_distance, calculate_depth
-from opentnsim.energy.algorithms import power2v
+from opentnsim.graph.calculations import calculate_distance, calculate_depth
+from opentnsim.energy.utils import load_partial_engine_load_correction_factors
 from opentnsim.energy.calculations import (
     sample_engine_age,
     calculate_properties,
@@ -27,38 +22,12 @@ from opentnsim.energy.calculations import (
     calculate_residual_resistance,
     calculate_total_power_required,
     calculate_max_sinkage,
-    calculate_total_resistance,
+    power2v
 )
 
 
 # logging
 logger = logging.getLogger(__name__)
-
-
-# %% AUXILIARY FUNCTIONS
-def load_partial_engine_load_correction_factors():
-    """read correction factor from package directory"""
-
-    # Can't get this  to work with pkg_resourcs
-    data_dir = pathlib.Path(__file__).parent.parent / "data"
-    correctionfactors_path = data_dir / "Correctionfactors.csv"
-    df = pd.read_csv(correctionfactors_path, comment="#")
-
-    return df
-
-
-def karpov_smooth_curves():
-    """read correction factor from package directory"""
-
-    # Can't get this  to work with pkg_resourcs
-    data_dir = pathlib.Path(__file__).parent.parent / "data"
-    karpov_smooth_curves_path = data_dir / "KarpovSmoothCurves.csv"
-    df = pd.read_csv(karpov_smooth_curves_path, comment="#")
-
-    return df
-
-
-# %% CLASSES
 
 
 class ConsumesEnergy:
@@ -177,7 +146,7 @@ class ConsumesEnergy:
         self.one_k2 = one_k2
 
         # plugin function that computes velocity based on power
-        self.power2v = opentnsim.energy.algorithms.power2v
+        self.power2v = power2v
 
         # TODO: C_year is obligatory, so why is this code here?
         if C_year:
@@ -412,7 +381,6 @@ class ConsumesEnergy:
         self.calculate_appendage_resistance(v)
 
         self.karpov(v, h_0)
-        # print('Original v = {} m/s, Karpov corrected V_2 = {} m/s'.format(v, self.V_2))
         if self.karpov_correction:
             self.calculate_wave_resistance(self.V_2, h_0)
             self.calculate_residual_resistance(self.V_2, h_0)
@@ -430,7 +398,7 @@ class ConsumesEnergy:
             + self.R_B
         )
 
-    def calculate_total_power_required(self, v, h_0):
+    def calculate_total_power_required(self, v):
         """Total required power:
 
         - The total required power is the sum of the power for systems on board (P_hotel) + power required for
@@ -472,7 +440,6 @@ class ConsumesEnergy:
             self.P_partial,
         ) = calculate_total_power_required(
             v=v,
-            h_0=h_0,
             R_tot=self.R_tot,
             F_rL=self.F_rL,
             x=self.x,
@@ -718,7 +685,7 @@ class ConsumesEnergy:
         """
         # TODO: create correction factors for renewable powered ship, the factor may be 100%
         self.calculate_total_power_required(
-            v=v, h_0=h_0
+            v=v
         )  # You need the P_partial values
 
         # Import the correction factors table
@@ -1138,11 +1105,11 @@ class EnergyCalculation:
     # ToDo: add other alternatives from Marin's table to have completed renewable energy sources
     # ToDo: add renewable fuel cost from Marin's table, add fuel cell / other engine cost, power plan cost to calculate the cost of ship refit or new ships.
 
-    def __init__(self, FG, vessel, *args, **kwargs):
+    def __init__(self, graph, vessel, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
         """Initialization"""
-        self.graph = FG
+        self.graph = graph
         self.vessel = vessel
 
         self.energy_use = {
@@ -1230,6 +1197,18 @@ class EnergyCalculation:
                 v = (
                     distance / delta_t
                 )  # TODO: this is probably wrong. You don't want the speed over ground here, but the speed to water
+
+                # Validate speed (m/s)
+                if (
+                    not isinstance(v, (int, float))
+                    or isinstance(v, bool)
+                    or not math.isfinite(v)
+                    or v <= 0
+                ):
+                    raise ValueError(
+                        "v must be a finite, positive speed in m/s."
+                    )
+
                 self.energy_use["distance"].append(distance)
 
                 # calculate the delta t
@@ -1246,9 +1225,8 @@ class EnergyCalculation:
                 # we use the calculated velocity to determine the resistance and power required
                 # we can switch between the 'original water depth' and 'water depth considering ship squatting' for energy calculation, by using the function "calculate_h_squat (h_squat is set as Yes/No)" in the core.py
                 h_0 = self.vessel.calculate_h_squat(v, h_0)
-                # print(h_0)
                 self.vessel.calculate_total_resistance(v, h_0)
-                self.vessel.calculate_total_power_required(v=v, h_0=h_0)
+                self.vessel.calculate_total_power_required(v=v)
 
                 self.vessel.calculate_emission_factors_total(v=v, h_0=h_0)
                 self.vessel.calculate_SFC_final(v=v, h_0=h_0)

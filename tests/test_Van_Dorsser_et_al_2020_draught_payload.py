@@ -5,7 +5,6 @@
 import pathlib
 import pandas as pd
 import opentnsim.core
-import opentnsim.strategy
 import itertools
 import tqdm
 import networkx as nx
@@ -26,7 +25,6 @@ def test_simulation(expected_df):
     TransportResource = type(
         "Vessel",
         (
-            opentnsim.core.Identifiable,
             opentnsim.core.Movable,
             # opentnsim.core.Routable,
             opentnsim.core.VesselProperties,  # needed to add vessel properties

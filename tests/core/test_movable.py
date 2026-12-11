@@ -6,10 +6,9 @@ import networkx as nx
 from shapely.geometry import Point
 from pyproj import Geod
 
-from opentnsim.core.movable import Routable, Routeable, Movable, ContainerDependentMovable
-from opentnsim.graph import calculate_distance_along_path
+from opentnsim.core import Routable, Routeable, Movable, VesselProperties
+from opentnsim.graph.calculations import calculate_distance_along_path
 from opentnsim.energy.mixins import ConsumesEnergy
-from opentnsim.core.vessel_properties import VesselProperties
 
 # %% FIXTURES
 @pytest.fixture
@@ -45,8 +44,8 @@ def digraph_movable(digraph):
     env = simpy.Environment(initial_time=simulation_start.timestamp())
     env.epoch = simulation_start
     env.graph = digraph
-
-    movable = Movable(route=[0, 1], env=env, v=1.0, geometry=digraph.nodes[0]["geometry"])
+    name = "test_schip"
+    movable = Movable(name = name, route=[0, 1], env=env, v=1.0, geometry=digraph.nodes[0]["geometry"])
     return movable
 
 
@@ -88,23 +87,20 @@ def test_routable_no_env():
 def test_routable_env_has_no_graph():
     simulation_start = datetime.datetime(2024, 1, 1, 0, 0, 0)
     env = simpy.Environment(initial_time=simulation_start.timestamp())
-    with pytest.raises(AssertionError, match="Routable expects `.graph`"):
-        routable = Routable(route=[0, 1], env=env)
+    with pytest.raises(AssertionError, match="Environment has no graph."):
+        Routable(route=[0, 1], env=env)
 
 def test_routable_env_with_fg(graph):
     simulation_start = datetime.datetime(2024, 1, 1, 0, 0, 0)
     env = simpy.Environment(initial_time=simulation_start.timestamp())
-    env.FG = graph
-    with pytest.warns():
-        routable = Routable(route=[0, 1], env=env)
+    env.graph = graph
+    routable = Routable(route=[0, 1], env=env)
     assert routable.env.graph == graph
     assert routable.graph == graph
 
-
 def test_routable_wrong_route(env):
-    with pytest.raises(ValueError, match="Routable route must be on the graph"):
+    with pytest.raises(ValueError, match="Destination not in env.graph."):
         Routable(route=[0, 1, 2], env=env)
-
 
 def test_routeable_warning(env):
     with pytest.warns(DeprecationWarning, match=".Use Routable instead of Routeable"):
@@ -112,10 +108,12 @@ def test_routeable_warning(env):
 
 # %% TESTING Movable init
 def test_movable_initialization(env):
+    name = 'test_schip'
     path = [0, 1]
     geometry = env.graph.nodes[path[0]]['geometry']
-    movable = Movable(route=path, env=env, v=1.0, geometry=geometry)
+    movable = Movable(name = name, route=path, env=env, v=1.0, geometry=geometry)
 
+    assert movable.name == name
     assert movable.route == path
     assert movable.env == env
     assert movable.graph == env.graph
@@ -129,9 +127,10 @@ def test_movable_no_geom():
     graph.add_edge(0, 1, weight=1)
     env = simpy.Environment()
     env.graph = graph
+    name = 'test_schip'
     path = nx.dijkstra_path(graph, 0, 1)
     with pytest.raises(ValueError, match="Nodes on route must have a geometry attribute."):
-        Movable(route=path, env=env, v=1.0, geometry=Point(0, 0))
+        Movable(name = name, route=path, env=env, v=1.0, geometry=Point(0, 0))
 
 
 @pytest.mark.skip(reason="functionality not implemented yet")
@@ -143,7 +142,7 @@ def test_movable_no_generaldepth(env):
             self.P_tot_given = 1
 
     MixinNew = type("mixinNew", (Movable, P_tot_given_mixin), {})
-    with pytest.raises(ValueError, match="Nodes on route must have a 'GeneralDepth' attribute in their 'info'."):
+    with pytest.raises(ValueError, match="Nodes on route must have a 'GeneralDepth' attribute."):
         MixinNew(route=path, env=env, v=1.0, geometry=Point(0, 0))
 
 
@@ -151,8 +150,8 @@ def test_movable_no_generaldepth(env):
 def test_movable_move_simple(env):
     path = nx.dijkstra_path(env.graph, 0,1)
     geometry = env.graph.nodes[0]['geometry']
-
-    movable = Movable(route=path, env=env, v=1.0, geometry=geometry)
+    name = 'test_schip'
+    movable = Movable(name = name, route=path, env=env, v=1.0, geometry=geometry)
 
     assert movable.geometry == geometry
     env.process(mission(env, movable))
@@ -177,7 +176,8 @@ def test_move_to_start(env):
     path = [0, 1]
     # start at the end of the path. From here we will move to start point in straight line
     geometry = env.graph.nodes[1]["geometry"]
-    movable = Movable(route=path, env=env, v=1.0, geometry=geometry)
+    name = 'test_schip'
+    movable = Movable(name = name, route=path, env=env, v=1.0, geometry=geometry)
 
     assert movable.geometry == env.graph.nodes[1]["geometry"], "Movable should start at 1,0"
 
@@ -202,7 +202,8 @@ def test_move_to_start_already_there(env):
     path = [0, 1]
     # start at the end of the path. From here we will move to start point in straight line
     geometry = env.graph.nodes[0]["geometry"]
-    movable = Movable(route=path, env=env, v=1.0, geometry=geometry)
+    name = 'test_schip'
+    movable = Movable(name = name, route=path, env=env, v=1.0, geometry=geometry)
     starttime = env.now
 
     assert movable.geometry == env.graph.nodes[0]["geometry"], "Movable should start at 0,0"
@@ -224,7 +225,8 @@ def test_move_to_start_already_there(env):
 def test_movable_pass_node_easy(env):
     path = [0, 1]
     geometry = env.graph.nodes[0]["geometry"]
-    movable = Movable(route=path, env=env, v=1.0, geometry=geometry)
+    name = 'test_schip'
+    movable = Movable(name = name, route=path, env=env, v=1.0, geometry=geometry)
     starttime = env.now
 
     def mission_pass_node(env, vessel):
@@ -240,7 +242,8 @@ def test_movable_pass_node_easy(env):
 def test_movable_pass_node_with_functions(env):
     path = [0, 1]
     geometry = env.graph.nodes[0]["geometry"]
-    movable = Movable(route=path, env=env, v=1.0, geometry=geometry)
+    name = 'test_schip'
+    movable = Movable(name = name, route=path, env=env, v=1.0, geometry=geometry)
     starttime = env.now
 
     def on_pass_node_wait_1(node):
@@ -267,13 +270,16 @@ def test_movable_pass_node_with_functions(env):
 def test_movable_pass_edge(env):
     path = [0, 1]
     geometry = env.graph.nodes[0]["geometry"]
-    movable = Movable(route=path, env=env, v=1.0, geometry=geometry)
-    movable.current_node, movable.next_node = 0, 1
+    name = 'test_schip'
+    movable = Movable(name = name, route=path, env=env, v=1.0, geometry=geometry)
+    movable.update_position(0)
 
     starttime = env.now
 
     def mission_pass_edge(env, vessel):
-        yield from vessel.pass_edge(origin=0, destination=1)
+        origin=0
+        destination=1
+        yield from vessel.pass_edge((origin,destination))
 
     env.process(mission_pass_edge(env, movable))
     env.run()
@@ -293,9 +299,11 @@ def test_movable_pass_edge_with_energy_error(env):
     Vessel = type("vessel", (Movable, ConsumesEnergy, VesselProperties), {})
     data_vessel = {
         "env": env,
+        "name": "test_schip",
         "type": "Va/M9 - Verl. Groot Rijnschip",  # This indicates the vessel class. This info is mainly informative.
         "L": 135,  # m
         "B": 11.45,  # m
+        "T": 3.2, #m
         "v": 5,  # m/s If None: this value is calculated based on P_tot_given
         "h_squat": False,  # if the ship should squat while moving, set to True, otherwise set to False
         "P_installed": 1750.0,  # kW
@@ -313,18 +321,20 @@ def test_movable_pass_edge_with_energy_error(env):
 
     # create an instance of the Vessel class using the input dict data_vessel
     movable = Vessel(**data_vessel)
-    movable.current_node, movable.next_node = 0, 1
+    movable.update_position(0)
 
     def mission_pass_edge(env, vessel):
-        yield from vessel.pass_edge(origin=0, destination=1)
+        origin=0
+        destination=1
+        yield from vessel.pass_edge((origin,destination))
 
     env.process(mission_pass_edge(env, movable))
-    with pytest.raises(ValueError, match="has no GeneralDepth in Info"):
+    with pytest.raises(ValueError, match="has no GeneralDepth"):
         env.run()
 
 
 def test_movable_pass_edge_with_energy(env):
-    env.graph.edges[0, 1]["Info"] = {"GeneralDepth": 5}  # from '0' to '1' you sail against the current
+    env.graph.edges[0, 1].update({"GeneralDepth": 5})  # from '0' to '1' you sail against the current
     path = [0, 1]
     geometry = env.graph.nodes[0]["geometry"]
     starttime = env.now
@@ -332,6 +342,7 @@ def test_movable_pass_edge_with_energy(env):
     Vessel = type("vessel", (Movable, ConsumesEnergy, VesselProperties), {})
     data_vessel = {
         "env": env,
+        "name": "test_schip",
         "route": path,
         "geometry": geometry,
         "v": None,  # m/s
@@ -348,10 +359,12 @@ def test_movable_pass_edge_with_energy(env):
     # create an instance of the Vessel class using the input dict data_vessel
     movable = Vessel(**data_vessel)
 
-    movable.current_node, movable.next_node = 0, 1
+    movable.update_position(0)
 
     def mission_pass_edge(env, vessel):
-        yield from vessel.pass_edge(origin=0, destination=1)
+        origin=0
+        destination=1
+        yield from vessel.pass_edge((origin,destination))
 
     env.process(mission_pass_edge(env, movable))
     env.run()
@@ -364,54 +377,62 @@ def test_movable_pass_edge_with_energy(env):
 
 # %% Tests for _get_current method
 def test_movable_get_current_no_info(digraph_movable):
-    current = digraph_movable._get_current(origin=0, destination=1)
+    origin, destination = 0, 1
+    current = digraph_movable._get_current((origin, destination))
     assert current == 0.0, "Expected current to be 0.0, now {}".format(current)
 
 
 def test_movable_get_current_no_current(digraph_movable):
-    digraph_movable.env.graph.edges[0, 1]["Info"] = {}  # 0.5 current
-    current = digraph_movable._get_current(origin=0, destination=1)
+    digraph_movable.env.graph.edges[0, 1].update({"Current": 0.0})
+    origin, destination = 0, 1
+    current = digraph_movable._get_current((origin, destination))
     assert current == 0.0, "Expected current to be 0.0, now {}".format(current)
 
 
 def test_movable_get_current(digraph_movable):
-    digraph_movable.env.graph.edges[0, 1]["Info"] = {"Current": 0.5}  # 0.5 current
-    current = digraph_movable._get_current(origin=0, destination=1)
+    digraph_movable.env.graph.edges[0, 1].update({"Current": 0.5})  # 0.5 current
+    origin, destination = 0, 1
+    current = digraph_movable._get_current((origin, destination))
     assert current == 0.5, "Expected current to be 0.5, now {}".format(current)
 
 
 def test_movable_get_current_negative(digraph_movable):
-    digraph_movable.env.graph.edges[0, 1]["Info"] = {"Current": -0.5}  # -0.5 current
-    current = digraph_movable._get_current(origin=0, destination=1)
+    digraph_movable.env.graph.edges[0, 1].update({"Current": -0.5})  # -0.5 current
+    origin, destination = 0, 1
+    current = digraph_movable._get_current((origin, destination))
     assert current == -0.5, "Expected current to be -0.5, now {}".format(current)
 
 
 def test_movable_get_current_too_high(digraph_movable):
-    digraph_movable.env.graph.edges[0, 1]["Info"] = {"Current": -1.5}  # 1.5 current
+    digraph_movable.env.graph.edges[0, 1].update({"Current": -1.5})  # 1.5 current
     with pytest.raises(ValueError, match="Current -1.5 m/s is larger than current speed 1.0 m/s"):
-        digraph_movable._get_current(origin=0, destination=1)
+        origin, destination = 0, 1
+        digraph_movable._get_current((origin, destination))
 
 
 def test_movable_get_current_no_digraph(digraph_movable, graph):
-    graph.edges[0, 1]["Info"] = {"Current": 0.5}  # 0.5 current
+    graph.edges[0, 1].update({"Current": 0.5})  # 0.5 current
     digraph_movable.env.graph = graph  # change to a non-DiGraph
     with pytest.raises(
         TypeError, match="Current is only available on a DiGraph. Use a Digraph to use current in your calculations."
     ):
-        digraph_movable._get_current(origin=0, destination=1)
+        origin, destination = 0, 1
+        digraph_movable._get_current((origin, destination))
 
 
 def test_movable_pass_edge_with_current(digraph_movable):
     env = digraph_movable.env
     # add current to the edge
-    env.graph.edges[0, 1]["Info"] = {"Current": 0.5}  # 0.5 current
-    env.graph.edges[1, 0]["Info"] = {"Current": -0.5}  # -0.5 current in the opposite direction
-    digraph_movable.current_node, digraph_movable.next_node = 0, 1
+    env.graph.edges[0, 1].update({"Current": 0.5})  # 0.5 current
+    env.graph.edges[1, 0].update({"Current": -0.5})  # -0.5 current in the opposite direction
+    digraph_movable.update_position(0)
 
     starttime = env.now
 
     def mission_pass_edge(env, vessel):
-        yield from vessel.pass_edge(origin=0, destination=1)
+        origin=0
+        destination=1
+        yield from vessel.pass_edge((origin,destination))
 
     env.process(mission_pass_edge(env, digraph_movable))
     env.run()
@@ -427,13 +448,14 @@ def test_movable_pass_edge_with_current(digraph_movable):
 def test_movable_resource_restriction_one_edge(env):
     path = [0, 1]
     geometry = env.graph.nodes[0]["geometry"]
+    name = "test_schip"
 
     # create two similar movables
-    movable1 = Movable(route=path, env=env, v=1.0, geometry=geometry)
-    movable1.current_node, movable1.next_node = 0, 1
+    movable1 = Movable(name = name, route=path, env=env, v=1.0, geometry=geometry)
+    movable1.position_on_route = 0
 
-    movable2 = Movable(route=path, env=env, v=1.0, geometry=geometry)
-    movable2.current_node, movable2.next_node = 0, 1
+    movable2 = Movable(name = name, route=path, env=env, v=1.0, geometry=geometry)
+    movable2.position_on_route = 0
 
     # Assign a resource to the edge
     resource = simpy.Resource(env, 1)
@@ -443,7 +465,9 @@ def test_movable_resource_restriction_one_edge(env):
     starttime = env.now
 
     def mission_pass_edge(env, vessel):
-        yield from vessel.pass_edge(origin=0, destination=1)
+        origin=0
+        destination=1
+        yield from vessel.pass_edge((origin,destination))
 
     env.process(mission_pass_edge(env, movable1))
     env.process(mission_pass_edge(env, movable2))
@@ -481,10 +505,11 @@ def test_movable_resource_restriction_one_edge(env):
 def test_movable_resource_restriction_two_edges_and_node(env):
     path = [0, 1, 0]
     geometry = env.graph.nodes[0]["geometry"]
+    name = "test_schip"
 
     # create two similar movables
-    movable1 = Movable(route=path, env=env, v=1.0, geometry=geometry)
-    movable2 = Movable(route=path, env=env, v=1.0, geometry=geometry)
+    movable1 = Movable(name = name, route=path, env=env, v=1.0, geometry=geometry)
+    movable2 = Movable(name = name, route=path, env=env, v=1.0, geometry=geometry)
 
     # Assign a resource to the edge and the node
     resource = simpy.Resource(env, 1)
@@ -550,8 +575,9 @@ def test_movable_resource_restriction_two_edges_and_node(env):
 
 def test_movable_resource_restriction_two_directions(env):
     # create two similar movables
-    movable1 = Movable(route=[0, 1], env=env, v=1.0, geometry=env.graph.nodes[0]["geometry"])
-    movable2 = Movable(route=[1, 0], env=env, v=1.0, geometry=env.graph.nodes[1]["geometry"])
+    name = "test_schip"
+    movable1 = Movable(name = name, route=[0, 1], env=env, v=1.0, geometry=env.graph.nodes[0]["geometry"])
+    movable2 = Movable(name = name, route=[1, 0], env=env, v=1.0, geometry=env.graph.nodes[1]["geometry"])
 
     # Assign a resource to the edge and the node
     resource = simpy.Resource(env, 1)

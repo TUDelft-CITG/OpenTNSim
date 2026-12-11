@@ -1,14 +1,15 @@
+# -*- coding: utf-8 -*-
 """
 Logging utilities for energy-related calculations.
 """
 
 # %% IMPORT DEPENDENCIES
 # generic
-
+import numpy as np
+import pandas as pd
 
 # internal
-import opentnsim.graph
-
+from opentnsim.graph.calculations import calculate_current, calculate_depth, calculate_width
 
 # %% ADD ENERGY ATTRIBUTES INTO EVENT TABLE
 def add_energy_attributes_to_eventtable(df, objs):
@@ -54,30 +55,50 @@ def add_energy_attributes_to_eventtable(df, objs):
     df: pandas.DataFrame
         DataFrame with energy-related attributes added.
     """
+    
+    df = df.copy()
+    from opentnsim.lock.logutils import add_lock_chamber_dimensions_in_energy_eventtable
+    df = add_lock_chamber_dimensions_in_energy_eventtable(df, objs)
 
     for index, row in df.iterrows():
-
         # the generator option (next) is used to make sure we get the full copy of
         # the object found in the list
         obj = next((x for x in objs if x.id == row["object id"]), None)
 
         # get the depth from the edge sailed in the event (and check if squat effects
         # need to be considered
-        h_0 = opentnsim.graph.calculate_depth(
-            row["start location"], row["stop location"], obj.env.graph
-        )
-        h_0 = obj.calculate_h_squat(
-            v=obj.v, h_0=h_0
-        )  # TODO: actually takes width as arg
+        if "waterdepth (m)" not in row or pd.isna(row["waterdepth (m)"]):
+            h_0 = calculate_depth(row["start location"], row["stop location"], obj.env.graph)
+        else:
+            h_0 = row["waterdepth (m)"]
 
-        obj.calculate_total_resistance(v=obj.v, h_0=h_0)
-        obj.calculate_total_power_required(v=obj.v, h_0=h_0)
-        obj.calculate_emission_factors_total(v=obj.v, h_0=h_0)
-        obj.calculate_SFC_final(v=obj.v, h_0=h_0)
+        if np.isnan(h_0):
+            continue
+
+        if "waterway width (m)" not in row or pd.isna(row["waterway width (m)"]):
+            w_0 = calculate_width(row["start location"], row["stop location"], obj.env.graph)
+        else:
+            w_0 = row["waterway width (m)"]  
+        
+        if "current (m/s)" not in row or pd.isna(row["current (m/s)"]):
+            current = calculate_current(row["start location"], row["stop location"], obj.env.graph)
+        else:
+            current = row["current (m/s)"]
+
+        sog = row['distance (m)']/row['duration (s)']
+        stw = sog - current
+        h_0 = obj.calculate_h_squat(v=stw, h_0=h_0)  # TODO: actually takes width as arg
+
+        obj.calculate_total_resistance(v=stw, h_0=h_0)
+        obj.calculate_total_power_required(v=stw)
+        obj.calculate_emission_factors_total(v=stw, h_0=h_0)
+        obj.calculate_SFC_final(v=stw, h_0=h_0)
 
         df.at[index, "waterdepth (m)"] = h_0
-        df.at[index, "waterway width (m)"] = None
-        df.at[index, "current (m/s)"] = 0  # TODO: get current from graph
+        df.at[index, "waterway width (m)"] = w_0
+        df.at[index, "speed over ground (m/s)"] = sog
+        df.at[index, "speed through water (m/s)"] = stw
+        df.at[index, "current (m/s)"] = current
         df.at[index, "engine age (year)"] = obj.C_year
 
         df.at[index, "P_tot (kW)"] = obj.P_tot
@@ -123,16 +144,23 @@ def add_fuel_attributes_to_event_table(df, objs):
             "attributes. Make sure to call add_energy_attributes_to_eventtable first."
         )
 
+    df = df.copy()
     for index, row in df.iterrows():
 
         # the generator option (next) is used to make sure we get the full copy of the object found in the list
         obj = next((x for x in objs if x.id == row["object id"]), None)
+        if obj is None:
+            continue
 
         diesel_C_year = row["total_energy (kWh)"] * obj.final_SFC_diesel_C_year_ICE_mass
 
         df.at[index, "diesel_consumption (g)"] = diesel_C_year
-        df.at[index, "diesel_consumption_m (g/m)"] = diesel_C_year / row["distance (m)"]
-        df.at[index, "diesel_consumption_s (g/s)"] = diesel_C_year / row["duration (s)"]
+        df.at[index, "diesel_consumption_m (g/m)"] = np.nan
+        df.at[index, "diesel_consumption_s (g/s)"] = np.nan
+        if row["distance (m)"]:
+            df.at[index, "diesel_consumption_m (g/m)"] = diesel_C_year / row["distance (m)"]
+        if row["duration (s)"]:
+            df.at[index, "diesel_consumption_s (g/s)"] = diesel_C_year / row["duration (s)"]
 
         CO2_emission_total = (
             row["total_energy (kWh)"] * obj.total_factor_CO2
@@ -146,26 +174,34 @@ def add_fuel_attributes_to_event_table(df, objs):
 
         # TODO: see if these entries are useful. They can also be easily calculated
         # from other entries
-        df.at[index, "CO2_emission_per_m (g/m)"] = (
-            CO2_emission_total / row["distance (m)"]
-        )
-        df.at[index, "PM10_emission_per_m (g/m)"] = (
-            PM10_emission_total / row["distance (m)"]
-        )
-        df.at[index, "NOX_emission_per_m (g/m)"] = (
-            NOX_emission_total / row["distance (m)"]
-        )
+        df.at[index, "CO2_emission_per_m (g/m)"] = np.nan
+        df.at[index, "PM10_emission_per_m (g/m)"] = np.nan
+        df.at[index, "NOX_emission_per_m (g/m)"] = np.nan
+        if row["distance (m)"]:
+            df.at[index, "CO2_emission_per_m (g/m)"] = (
+                CO2_emission_total / row["distance (m)"]
+                )
+            df.at[index, "PM10_emission_per_m (g/m)"] = (
+                PM10_emission_total / row["distance (m)"]
+                )
+            df.at[index, "NOX_emission_per_m (g/m)"] = (
+                NOX_emission_total / row["distance (m)"]
+                )
 
         # TODO: see if these entries are useful. They can also be easily calculated
         # from other entries
-        df.at[index, "CO2_emission_per_s (g/s)"] = (
-            CO2_emission_total / row["duration (s)"]
-        )
-        df.at[index, "PM10_emission_per_s (g/s)"] = (
-            PM10_emission_total / row["duration (s)"]
-        )
-        df.at[index, "NOX_emission_per_s (g/s)"] = (
-            NOX_emission_total / row["duration (s)"]
-        )
+        df.at[index, "CO2_emission_per_s (g/s)"] = np.nan
+        df.at[index, "PM10_emission_per_s (g/s)"] = np.nan
+        df.at[index, "NOX_emission_per_s (g/s)"] = np.nan
+        if row["duration (s)"]:
+            df.at[index, "CO2_emission_per_s (g/s)"] = (
+                CO2_emission_total / row["duration (s)"]
+                )
+            df.at[index, "PM10_emission_per_s (g/s)"] = (
+                PM10_emission_total / row["duration (s)"]
+                )
+            df.at[index, "NOX_emission_per_s (g/s)"] = (
+                NOX_emission_total / row["duration (s)"]
+                )
 
     return df

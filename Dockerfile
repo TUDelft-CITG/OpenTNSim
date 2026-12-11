@@ -1,18 +1,24 @@
-# Start with pyramid app image
 FROM continuumio/miniconda3
-ENV DEBIAN_FRONTEND noninteractive
-RUN apt update
-RUN apt install -y build-essential python3-dev ffmpeg
 
-# Install conda stuff first
-# install gdal library
-RUN conda install gdal
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    python3-dev \
+    ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
+
+# conda deps
+RUN conda install -y gdal setuptools
 
 WORKDIR /OpenTNSim
 ENV PROJ_DATA=/opt/conda/share/proj
-ADD . /OpenTNSim
-RUN pip install --upgrade pip
-# Install the application
-RUN pip install -e .
-# and the testing dependencies
-RUN pip install -e .[testing]
+
+COPY . /OpenTNSim
+
+RUN python -m pip install --upgrade pip "setuptools<81" wheel
+
+RUN python -m pip install coverage coverage-badge
+
+RUN python -m pip install -e .
+RUN python -m pip install -e ".[testing,zsf]"

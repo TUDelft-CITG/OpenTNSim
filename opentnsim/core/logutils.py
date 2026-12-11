@@ -1,16 +1,20 @@
+# -*- coding: utf-8 -*-
 """
 Core utiltities related to logging.
 """
 
-# %% IMPORT DEPENDENCIES
 # generic
 import pandas as pd
+from opentnsim.graph.utils import find_closest_node, find_closest_edges, node_path_to_edge_path, determine_edge_based_on_two_locations
+from shapely.ops import split, snap
+from shapely.geometry import MultiPoint, LineString, Point
+import geopandas as gpd
+import networkx as nx
+import re
 
 # internal
-import opentnsim.graph
+from opentnsim.graph.calculations import calculate_distance_between_locations_along_edges
 
-
-# %% CONVERT LOG TO EVENT TABLE
 def logbook2eventtable(objs):
     """
     Transform object logbooks into a 'minimum event table'.
@@ -43,32 +47,71 @@ def logbook2eventtable(objs):
         DataFrame with all events from obj.logbook attributes in objs.
     """
     # check if all objects have a logbook with expected structure
+    graph = None
+    obj_ids = []
     for obj in objs:
         if (
             not hasattr(obj, "logbook")
             or not hasattr(obj, "id")
             or not hasattr(obj, "name")
+            or not hasattr(obj, "env")
         ):
             raise ValueError(
                 f"Object {obj} does not have a logbook or id/name attributes."
             )
+        obj_ids.append(obj.id)
+        graph = obj.env.graph
+
+    if not obj_ids or graph is None:
+        return pd.DataFrame()
 
     # construct all logged events
     events = []
+    eventtable = pd.DataFrame(columns=["object id", "object name", "activity name", "start location", "stop location",
+                                       "start time", "stop time", "distance (m)", "duration (s)"])
     for obj in objs:
         df = pd.DataFrame.from_dict(obj.logbook)
-        for i in range(0, len(df), 2):
-            activity = df.iloc[i]["Message"].replace(" start", "")
+        
+        if df.empty:
+            continue
 
-            start_time = df.iloc[i]["Timestamp"]
-            stop_time = df.iloc[i + 1]["Timestamp"]
-            start_location = df.iloc[i]["Geometry"]
-            stop_location = df.iloc[i + 1]["Geometry"]
+        df.sort_values(by="Timestamp", inplace=True)
+
+        for i in range(0, len(df)):
+            start_row = df.iloc[i]
+            if start_row["Message"].endswith(" start"):
+                activity = start_row["Message"].replace(" start", "")
+            else:
+                continue  # skip non-start messages
+
+            try:
+                stop_row = df[(df["Message"] == activity + " stop") & (df["Timestamp"] > df.iloc[i]["Timestamp"])].iloc[0]
+            except:
+                continue
+
+            start_time = start_row["Timestamp"]
+            stop_time = stop_row["Timestamp"]
+            start_location = start_row["Geometry"]
+            stop_location = stop_row["Geometry"]
+
+            edge = None
+            edge_match = False
+            if "Sailing" in activity:
+                edge_match = re.search(r"Sailing from node (.+?) to node (.+?)(?: on edge (\S+))?$", activity)
 
             duration_seconds = (stop_time - start_time).total_seconds()
-            distance_meters = opentnsim.graph.calculate_distance(
-                start_location, stop_location
-            )
+            if edge_match:
+                origin, destination, k = edge_match.groups()
+                edge = (
+                    (origin, destination, int(k))
+                    if k is not None
+                    else (origin, destination)
+                )
+                distance_meters = graph.edges[edge]['length_m']
+            elif isinstance(start_location, Point):
+                distance_meters = calculate_distance_between_locations_along_edges(graph, start_location, stop_location)
+            else:
+                distance_meters = None
 
             events.append(
                 {
@@ -77,14 +120,285 @@ def logbook2eventtable(objs):
                     "activity name": activity,
                     "start location": start_location,
                     "stop location": stop_location,
-                    "start time": start_time,
-                    "stop time": stop_time,
+                    "start time": start_time.round('s'),
+                    "stop time": stop_time.round('s'),
                     "distance (m)": distance_meters,
                     "duration (s)": duration_seconds,
+                    'edge': edge,
                 }
             )
 
-    # Final DataFrame
-    eventtable = pd.DataFrame(events)
+    # To dataFrame
+    if len(events):
+        eventtable = pd.DataFrame(events)
 
+    df = eventtable.copy()
+
+    # Identifying subprocesses
+    df['is_subprocess'] = False
+    for i, main_row in df.iterrows():
+        # Check other rows for subprocesses inside this main row
+        mask = (
+                (df['object id'] == main_row['object id']) &
+                (df['start time'] >= main_row['start time']) &
+                (df['stop time'] <= main_row['stop time']) &
+                (df.index != i)
+        )
+        df.loc[mask, 'is_subprocess'] = True
+
+    # Identifying main process has subprocesses
+    df['has_subprocesses'] = False
+    for i, main_row in df[df['is_subprocess'] == False].iterrows():
+        mask = (
+                (df['object id'] == main_row['object id']) &
+                (df['start time'] >= main_row['start time']) &
+                (df['stop time'] <= main_row['stop time']) &
+                (df.index != i) &
+                (df['is_subprocess'])
+        )
+        if mask.any():
+            df.loc[i, 'has_subprocesses'] = True
+
+    # Initialize columns
+    df['main activity name'] = None
+    df['subactivity name'] = None
+
+    # Subprocess rows
+    df.loc[df['is_subprocess'] == False, 'main activity name'] = df.loc[df['is_subprocess'] == False, 'activity name']
+    df.loc[df['is_subprocess'], 'subactivity name'] = df['activity name']
+    df['main activity name'] = df['main activity name'].ffill()
+
+    # Container for gap segments
+    gap_segments = []
+
+    # Loop over main processes with subprocesses
+    for idx, main_row in df[(df['is_subprocess'] == False) & (df['has_subprocesses'] == True)].iterrows():
+
+        subs = df[
+            (df['object id'] == main_row['object id']) &
+            (df['start time'] >= main_row['start time']) &
+            (df['stop time'] <= main_row['stop time']) &
+            (df['is_subprocess'])
+            ].sort_values('start time')
+
+        current_start = main_row['start time']
+        current_start_loc = main_row['start location']
+
+        gap_count = 1
+
+        for _, sub in subs.iterrows():
+
+            if sub['start time'] > current_start:
+                # Copy the main row and adjust columns for the gap
+                gap_row = main_row.copy()
+
+                gap_row['activity name'] = f"{main_row['activity name']} ({gap_count})"
+
+                gap_row['start time'] = current_start
+                gap_row['stop time'] = sub['start time']
+
+                gap_row['start location'] = current_start_loc
+                gap_row['stop location'] = sub['start location']
+                gap_row['distance (m)'] = calculate_distance_between_locations_along_edges(
+                    graph,
+                    gap_row['start location'],
+                    gap_row['stop location']
+                )
+                gap_row['duration (s)'] = (sub['start time'] - current_start).total_seconds()
+
+                gap_row['is_subprocess'] = False
+                gap_row['has_subprocesses'] = False
+
+                gap_segments.append(gap_row)
+
+                gap_count += 1
+
+            # Move start pointer forward
+            current_start = max(current_start, sub['stop time'])
+            current_start_loc = sub['stop location']
+
+        # Gap after last subprocess
+        if current_start < main_row['stop time']:
+            gap_row = main_row.copy()
+
+            gap_row['activity name'] = f"{main_row['activity name']} ({gap_count})"
+
+            gap_row['start time'] = current_start
+            gap_row['stop time'] = main_row['stop time']
+
+            gap_row['start location'] = current_start_loc
+            gap_row['stop location'] = main_row['stop location']
+            gap_row['distance (m)'] = calculate_distance_between_locations_along_edges(
+                graph,
+                gap_row['start location'],
+                gap_row['stop location']
+            )
+            gap_row['duration (s)'] = (main_row['stop time'] - current_start).total_seconds()
+
+            gap_row['is_subprocess'] = False
+            gap_row['has_subprocesses'] = False
+
+            gap_segments.append(gap_row)
+
+    # Convert gap segments to DataFrame
+    gaps_df = pd.DataFrame(gap_segments)
+
+    # Keep original subprocesses and any main processes without gaps
+    main_without_subs = df[(df['is_subprocess'] == False) & (df['has_subprocesses'] == False)]
+    sub_df = df[df['is_subprocess'] == True]
+
+    # Combine all
+    combined_df = pd.concat([sub_df, main_without_subs, gaps_df], ignore_index=True)
+    combined_df = combined_df.sort_values(['object id', 'start time']).reset_index(drop=True)
+    combined_df['main activity name'] = combined_df['main activity name'].ffill()
+
+    for index, row in combined_df.iterrows():
+        activity = row['main activity name']
+        edge = None
+        edge_match = False
+        if "Sailing" in activity:
+            edge_match = re.search(r"Sailing from node (.+?) to node (.+?)(?: on edge (\S+))?$", activity)
+
+        duration_seconds = (stop_time - start_time).total_seconds()
+        if edge_match:
+            origin, destination, k = edge_match.groups()
+            edge = (
+                (origin, destination, int(k))
+                if k is not None
+                else (origin, destination)
+            )
+            combined_df.at[index, 'edge'] = edge
+
+    combined_df = combined_df.sort_values(
+        by=['object id', 'start time'],
+        key=lambda col: col.map({v: i for i, v in enumerate(obj_ids)}) if col.name == 'object id' else col
+    )
+    combined_df = combined_df.reset_index(drop=True)
+    combined_df.loc[combined_df['subactivity name'].isna(), 'subactivity name'] = ''
+    eventtable = combined_df[['object id', 'object name', 'main activity name', 'subactivity name',
+                              'start location', 'stop location', 'start time', 'stop time',
+                              'distance (m)', 'duration (s)', 'edge']]
+
+    def get_geometry(x):
+        try:
+            return graph.edges[x]['geometry']
+        except (KeyError, TypeError):
+            return LineString()
+
+    eventtable['geometry'] = eventtable['edge'].apply(get_geometry)
+    
     return eventtable
+
+
+def eventtable2gdf(eventtable):
+    eventtable = eventtable.copy()
+
+    def weighted_avg(group, col, weight_col):
+        weight_sum = group[weight_col].sum()
+        if weight_sum == 0:
+            return 0.0
+        return (group[col] * group[weight_col]).sum() / weight_sum
+
+    def canonical_geom_key(geom):
+        if geom is None or geom.is_empty:
+            return None
+
+        forward = geom.wkt
+        reverse = geom.reverse().wkt
+
+        return min(forward, reverse)
+
+    # Create canonical geometry key
+    eventtable['geom_key'] = eventtable['geometry'].apply(
+        canonical_geom_key
+    )
+
+    first_cols = ['geometry', 'waterway width (m)']
+    sum_cols = [
+        'distance (m)', 'duration (s)', 'total_energy (kWh)',
+        'diesel_consumption (g)', 'CO2_emission_total (g)',
+        'PM10_emission_total (g)', 'NOX_emission_total (g)'
+    ]
+    mean_cols = [
+        'engine age (year)', 'P_tot (kW)',
+        'P_given (kW)', 'P_installed (kW)'
+    ]
+    weighted_cols_t = [
+        'diesel_consumption_s (g/s)', 'CO2_emission_per_s (g/s)',
+        'PM10_emission_per_s (g/s)', 'NOX_emission_per_s (g/s)'
+    ]
+    weighted_cols_m = [
+        'diesel_consumption_m (g/m)', 'CO2_emission_per_m (g/m)',
+        'PM10_emission_per_m (g/m)', 'NOX_emission_per_m (g/m)'
+    ]
+
+    # Keep only existing columns
+    first_cols = [c for c in first_cols if c in eventtable.columns]
+    sum_cols = [c for c in sum_cols if c in eventtable.columns]
+    mean_cols = [c for c in mean_cols if c in eventtable.columns]
+    weighted_cols_t = [c for c in weighted_cols_t if c in eventtable.columns]
+    weighted_cols_m = [c for c in weighted_cols_m if c in eventtable.columns]
+
+    # Aggregation
+    agg_dict = {col: 'sum' for col in sum_cols}
+    agg_dict.update({col: 'first' for col in first_cols})
+    agg_dict.update({col: 'mean' for col in mean_cols})
+
+    if 'object id' in eventtable.columns:
+        agg_dict['object id'] = lambda x: list(pd.unique(x))
+
+    grouped = eventtable.groupby('geom_key', sort=False, dropna=False)
+    df_edges = grouped.agg(agg_dict).reset_index()
+
+    # Weighted averages by duration
+    if 'duration (s)' in eventtable.columns:
+        for col in weighted_cols_t:
+            df_edges[col] = grouped.apply(
+                lambda g: weighted_avg(g, col, 'duration (s)')
+            ).values
+
+    # Weighted averages by distance
+    if 'distance (m)' in eventtable.columns:
+        for col in weighted_cols_m:
+            df_edges[col] = grouped.apply(
+                lambda g: weighted_avg(g, col, 'distance (m)')
+            ).values
+
+    # Rename columns
+    renaming_columns = {
+        'distance (m)': 'total_distance_sailed (m)',
+        'duration (s)': 'total_residence_time (s)',
+        'P_tot (kW)': 'average_P_tot (kW)',
+        'P_given (kW)': 'average_P_given (kW)',
+        'P_installed (kW)': 'average_P_installed (kW)',
+        'engine age (year)': 'average_engine_age (year)',
+        'total_energy (kWh)': 'total_energy_consumed (kWh)',
+        'diesel_consumption (g)': 'total_diesel_consumed (g)',
+        'CO2_emission_total (g)': 'total_CO2_emitted (g)',
+        'PM10_emission_total (g)': 'total_PM10_emitted (g)',
+        'NOX_emission_total (g)': 'total_NOX_emitted (g)',
+        'diesel_consumption_s (g/s)': 'average_diesel_consumption_s (g/s)',
+        'CO2_emission_per_s (g/s)': 'average_CO2_emission_per_s (g/s)',
+        'PM10_emission_per_s (g/s)': 'average_PM10_emission_per_s (g/s)',
+        'NOX_emission_per_s (g/s)': 'average_NOX_emission_per_s (g/s)',
+        'diesel_consumption_m (g/m)': 'average_diesel_consumption_m (g/m)',
+        'CO2_emission_per_m (g/m)': 'average_CO2_emission_per_m (g/m)',
+        'PM10_emission_per_m (g/m)': 'average_PM10_emission_per_m (g/m)',
+        'NOX_emission_per_m (g/m)': 'average_NOX_emission_per_m (g/m)',
+        'geometry': 'geometry',
+        'object id': 'vessel_ids',
+    }
+
+    renaming_columns = {
+        k: v for k, v in renaming_columns.items()
+        if k in df_edges.columns
+    }
+
+    df_edges = df_edges.rename(columns=renaming_columns)
+    df_edges = df_edges[list(renaming_columns.values())]
+
+    return gpd.GeoDataFrame(
+        df_edges,
+        geometry='geometry',
+        crs='EPSG:4326'
+    )
