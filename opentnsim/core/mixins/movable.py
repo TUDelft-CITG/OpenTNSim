@@ -5,6 +5,7 @@ The following classes are provided:
 - Movable
 - ContainerDependentMovable
 """
+
 # package(s) for documentation, debugging, saving and loading
 import logging
 import warnings
@@ -26,7 +27,7 @@ import datetime
 
 # use OpenCLSim objects for core objects (identifiable is imported for later use)
 import opentnsim.energy.strategy
-from openclsim.core import SimpyObject, Locatable, Log, Identifiable
+from openclsim.core import SimpyObject, Locatable, Log, LogState, Identifiable
 from opentnsim.core import HasContainer
 from opentnsim.energy.mixins import ConsumesEnergy
 from opentnsim.graph.utils import (
@@ -172,7 +173,7 @@ class Movable(Identifiable, Locatable, Routable, Log):
         passed to Locatable. point used to track its current location
     node: str, optional
         passed to Locatable,
-    route: list, optional
+    route: list
         passed to Routable,
 
     Attributes
@@ -259,12 +260,16 @@ class Movable(Identifiable, Locatable, Routable, Log):
         if not hasattr(self.env, 'vessels'):
             self.env.vessels = pd.DataFrame(columns = ['name', 'id', 'time_of_registration', 'obj'])
         
-        if self.id not in self.env.vessels['id'].values:
-            index = len(self.env.vessels)
-            time_of_registration = pd.Timestamp(datetime.datetime.fromtimestamp(self.env.now))
-            if hasattr(self, 'arrival_time'):
-                time_of_registration = self.arrival_time
-            self.env.vessels.loc[index, :] = [self.name, self.id, time_of_registration, self]
+        if self.id in self.env.vessels['id'].values:
+            raise ValueError(
+                f"A vessel with id {self.id} is already registered in env.vessels. Vessel ids must be unique."
+            )
+
+        index = len(self.env.vessels)
+        time_of_registration = pd.Timestamp(datetime.datetime.fromtimestamp(self.env.now))
+        if hasattr(self, 'arrival_time'):
+            time_of_registration = self.arrival_time
+        self.env.vessels.loc[index, :] = [self.name, self.id, time_of_registration, self]
 
     def _check_attributes(self):
         """Check if all required attributes are set."""
@@ -277,6 +282,54 @@ class Movable(Identifiable, Locatable, Routable, Log):
                 )
             )
     
+    @property
+    def _logger(self):
+        """Return logger. Defaults to v0."""
+        try:
+            return self._logger_val
+        except AttributeError:
+            return "v0"
+
+    @_logger.setter
+    def _logger(self, value):
+        """Check and set logger."""
+        if not value in ["v0", "v1"]:
+            raise ValueError("logger must be 'v0' or 'v1'")
+
+        self._logger_val = value
+
+    def _log(self, t, message, state, geometry, distance):
+        """Call the logging function."""
+        if self._logger == "v1":
+            if hasattr(self, "activity_id"):
+                activity_id = self.activity_id
+            else:
+                activity_id = None
+            if state == "start":
+                state = LogState.START
+            elif state == "stop":
+                state = LogState.STOP
+            else:
+                state = LogState.UNKNOWN
+
+            self.log_entry_v1(
+                t=t,
+                activity_id=activity_id,
+                activity_state=state,
+                additional_state={
+                    "geometry": geometry,
+                    "message": message,
+                    "distance": distance,
+                },
+            )
+        else:
+            self.log_entry_v0(
+                log=f"{message} {state}",
+                t=t,
+                value=distance,
+                geometry_log=geometry,
+            )
+
     @property
     def current_node(self) -> Union[str, None]:
         """Return the current node on the route based on self.position_on_route."""
@@ -446,7 +499,9 @@ class Movable(Identifiable, Locatable, Routable, Log):
         logger.debug("  distance: " + "%4.2f" % self.distance + " m")
         if self.current_speed is not None:
             logger.debug("  sailing:  " + "%4.2f" % self.current_speed + " m/s")
-            logger.debug("  duration: " + "%4.2f" % ((self.distance / self.current_speed) / 3600) + " hrs")
+            logger.debug(
+                "  duration: " + "%4.2f" % ((self.distance / self.current_speed) / 3600) + " hrs"
+            )
         else:
             logger.debug("  current_speed:  not set")
 
@@ -461,18 +516,35 @@ class Movable(Identifiable, Locatable, Routable, Log):
         # Check if vessel is at correct location - if not, move to location
         vessel_origin_location = self.env.graph.nodes[self.route[0]]["geometry"]
         if self.geometry != vessel_origin_location:
-            self.log_entry_v0("Sailing to start start", self.env.now, self.distance, self.geometry)
+            self._log(
+                self.env.now,
+                "Sailing to start",
+                "start",
+                self.geometry,
+                self.distance,
+            )
+
             start_location = self.geometry
             logger.debug("Origin: {orig}")
             logger.debug("Destination: {dest}")
 
-            self.distance += self.wgs84.inv(start_location.x, start_location.y, vessel_origin_location.x, vessel_origin_location.y)[
-                2
-            ]
+            self.distance += self.wgs84.inv(
+                start_location.x,
+                start_location.y,
+                vessel_origin_location.x,
+                vessel_origin_location.y,
+            )[2]
 
             yield self.env.timeout(self.distance / self.current_speed)
             self.geometry = vessel_origin_location
-            self.log_entry_v0("Sailing to start stop", self.env.now, self.distance, self.geometry)
+
+            self._log(
+                self.env.now,
+                "Sailing to start",
+                "stop",
+                self.geometry,
+                self.distance,
+            )
 
 
     def pass_node(self, node):
@@ -495,17 +567,19 @@ class Movable(Identifiable, Locatable, Routable, Log):
 
             # we had to wait, log it
             if arrival != self.env.now:
-                self.log_entry_v0(
-                    "Waiting to pass node {} start".format(node),
+                self._log(
                     arrival,
-                    self.distance,
+                    f"Waiting to pass node {node}",
+                    "start",
                     self.graph.nodes[node]["geometry"],
+                    self.distance,
                 )
-                self.log_entry_v0(
-                    "Waiting to pass node {} stop".format(node),
+                self._log(
                     self.env.now,
-                    self.distance,
+                    f"Waiting to pass node {node}",
+                    "stop",
                     self.graph.nodes[node]["geometry"],
+                    self.distance,
                 )
 
         # call all on_pass_node_functions
@@ -578,7 +652,7 @@ class Movable(Identifiable, Locatable, Routable, Log):
         """
         import time as timepy
         origin, destination = edge[:2]
-        k = f" on edge {edge[2]} " if len(edge) > 2 else " "
+        k = f" on edge {edge[2]}" if len(edge) > 2 else ""
 
         edge_info = self.graph.edges[edge]
         orig = self.env.graph.nodes[origin]["geometry"]
@@ -599,24 +673,27 @@ class Movable(Identifiable, Locatable, Routable, Log):
             yield from self._request_resource(self.graph.edges[edge]["Resources"])
             # we had to wait, log it
             if arrival != self.env.now:
-                self.log_entry_v0(
-                    "Waiting to pass edge {} - {}{}start".format(origin, destination, k),
+                self._log(
                     arrival,
-                    self.distance,
+                    f"Waiting to pass edge {origin} - {destination}{k}",
+                    "start",
                     orig,
+                    self.distance,
                 )
-                self.log_entry_v0(
-                    "Waiting to pass edge {} - {}{}stop".format(origin, destination, k),
+                self._log(
                     self.env.now,
-                    self.distance,
+                    f"Waiting to pass edge {origin} - {destination}{k}",
+                    "stop",
                     orig,
+                    self.distance,
                 )
 
-        self.log_entry_v0(
-            "Sailing from node {} to node {}{}start".format(self.current_node, self.next_node, k),
+        self._log(
             self.env.now,
-            self.distance,
+            f"Sailing from node {self.current_node} to node {self.next_node}{k}",
+            "start",
             orig,
+            self.distance,
         )
 
         # on pass edge functions
@@ -647,11 +724,12 @@ class Movable(Identifiable, Locatable, Routable, Log):
             # raise simpy.exceptions.Interrupt(cause)
         self.distance += self.distance_left_on_edge
 
-        self.log_entry_v0(
-            "Sailing from node {} to node {}{}stop".format(self.current_node, self.next_node, k),
+        self._log(
             self.env.now,
-            self.distance,
+            f"Sailing from node {self.current_node} to node {self.next_node}{k}",
+            "stop",
             dest,
+            self.distance,  # TODO distance klopt nu niet na een sluismodule
         )
         self.geometry = dest
 

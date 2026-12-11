@@ -35,7 +35,8 @@ class VesselGenerator:
     ----------
     vessel_type: class of mixins.
         The type of vessel to be generated.
-    vessel_database: ??
+        Should be a mixin of at least Movable. It is advised to also use mixin Identifiable or ExtraMetadata.
+    vessel_database: pd.DataFrame
         The database from which the vessel is generated.
         Make sure all needed attributes for vessel_type are available in the database.
     loaded: optional
@@ -54,8 +55,22 @@ class VesselGenerator:
         self.vessel_database = vessel_database
         self.loaded = loaded
         random.seed(random_seed)
+        self.check_input()
 
-    def generate(self, environment, vessel_name: str, fleet_distribution=None, scenario=None):
+    def check_input(self):
+        """Check the input parameters for the vessel generator."""
+        if not issubclass(self.vessel_type, Movable):
+            raise ValueError("vessel_type must be a subclass of Movable")
+        if not isinstance(self.vessel_database, pd.DataFrame):
+            raise ValueError("vessel_database must be a pandas DataFrame")
+        if len(self.vessel_database) == 0:
+            raise ValueError("vessel_database must not be empty")
+        if self.loaded not in (None, True, False, "Random"):
+            raise ValueError("loaded must be None, True, False, or 'Random'")
+
+    def generate(
+        self, environment, vessel_name: str, route: list, fleet_distribution=None, scenario=None
+    ):
         """Get a random vessel from self.database
 
         Parameters
@@ -64,25 +79,40 @@ class VesselGenerator:
             The environment in which the vessel is generated.
         vessel_name: str
             The name that is assigned to the generated vessel.
+        fleet_distribution: list, optional
+            The distribution of the fleet for sampling vessels from the database. If not specified, uniform sampling is used.
         scenario: str, optional
             The scenario of the generated vessel. If given, the vessel with this scenario is selected from the database.
+            If scenario is provided, make sure that the database contains vessels with this scenario.
+            Also, make sure that the Vessel-type can receive the attribute 'scenario'.
         """
 
-        if fleet_distribution == None:
-            vessel_info = self.vessel_database.sample(n=1, random_state=int(1000 * random.random()))
+        # first: filter the vessel database based on the scenario if provided
+        if scenario:
+            vessel_database = self.vessel_database[self.vessel_database["scenario"] == scenario]
+            if vessel_database.empty:
+                raise ValueError(f"No vessels available for scenario {scenario}")
         else:
-            vessel_info = self.vessel_database.sample(n=1, weights=fleet_distribution, random_state=int(1000 * random.random()))
+            vessel_database = self.vessel_database
+
+        # select random vessel from the filtered vessel database
+        if fleet_distribution == None:
+            vessel_info = vessel_database.sample(n=1, random_state=int(1000 * random.random()))
+        else:
+            vessel_info = vessel_database.sample(
+                n=1, weights=fleet_distribution, random_state=int(1000 * random.random())
+            )
         vessel_data = {}
 
         vessel_data["env"] = environment
         vessel_data["name"] = vessel_name
 
-        if scenario:
-            vessel_info = vessel_info[vessel_info["scenario"] == scenario]
-
+        # the vessel_id of the database identifies the row that was sampled. A vessel can be sampled more than once,
+        # but every vessel in the simulation needs its own unique id, so keep the database id as an attribute instead.
+        database_vessel_id = None
         for key in vessel_info:
             if key == "vessel_id":
-                vessel_data["id"] = vessel_info[key].values[0]
+                database_vessel_id = vessel_info[key].values[0]
             else:
                 vessel_data[key] = vessel_info[key].values[0]
 
@@ -93,10 +123,11 @@ class VesselGenerator:
                 vessel_data["level"] = vessel_data["capacity"]
             else:
                 vessel_data["level"] = 0
-        vessel_data["route"] = None
+        vessel_data["route"] = route
         vessel_data["geometry"] = None
-        self.vessel_type(**vessel_data)
-        return self.vessel_type(**vessel_data)
+        vessel = self.vessel_type(**vessel_data)
+        vessel.vessel_id = database_vessel_id
+        return vessel
 
     def arrival_process(
         self,
@@ -130,14 +161,23 @@ class VesselGenerator:
             The scenario that is assigned to the generated vessel.
         arrival_process:  str
             process of arrivals. choose between "Markovian" or "Uniform".
+        fleet_distribution: list
+            A distribution of the fleet. It specifies the types and quantities of vessels available for generation.
+        Yields
+        ------
+        simpy event
+            The next arrival event in the simulation.
         """
 
         # Create an array with inter-arrival times -- average number of seconds between arrivals
         if type(arrival_distribution) == int or type(arrival_distribution) == float:
-            self.inter_arrival_times = [3600 / arrival_distribution] * 24
+            if arrival_distribution == 0:
+                self.inter_arrival_times = [None] * 24
+            else:
+                self.inter_arrival_times = [3600 / arrival_distribution] * 24
 
         elif type(arrival_distribution) == list and len(arrival_distribution) == 24:
-            self.inter_arrival_times = [3600 / n for n in arrival_distribution]
+            self.inter_arrival_times = [3600 / n if n != 0 else None for n in arrival_distribution]
 
         elif type(arrival_distribution) == list:
             raise ValueError("List should contain an average number of vessels per hour for an entire day: 24 entries.")
@@ -145,10 +185,18 @@ class VesselGenerator:
         else:
             raise ValueError("Specify an arrival distribution: type Integer or type List.")
 
+
         while True:
 
             # Check simulation time
-            inter_arrival = self.inter_arrival_times[datetime.datetime.fromtimestamp(environment.now).hour]
+            dt_now = datetime.datetime.fromtimestamp(environment.now)
+            inter_arrival = self.inter_arrival_times[dt_now.hour]
+
+            # als inter_arrival time none is, gaan we naar het volgende uur zonder een schip te genereren
+            if inter_arrival is None:
+                time_until_next_hour = 3600 - dt_now.minute * 60 - dt_now.second
+                yield environment.timeout(time_until_next_hour)  # wacht tot volgende uur
+                continue
 
             # In the case of a Markovian arrival process
             if arrival_process == "Markovian":
@@ -168,13 +216,18 @@ class VesselGenerator:
                 )
 
             # Create a vessel
-            vessel = self.generate(environment, "Vessel", fleet_distribution, scenario)
+            route = nx.dijkstra_path(environment.graph, origin, destination)
+            vessel = self.generate(
+                environment,
+                "Vessel",
+                fleet_distribution=fleet_distribution,
+                scenario=scenario,
+                route=route,
+            )
             vessel.output = {}
-            # core.Output.vessel_dependent_output(vessel)
-            vessel.env = environment
-            vessel.route = nx.dijkstra_path(environment.graph, origin, destination)
             vessel.geometry = nx.get_node_attributes(environment.graph, "geometry")[vessel.route[0]]
-            environment.vessels.append(vessel)
+            # the vessel registers itself in environment.vessels when it is created (see Movable)
+
             # Move on path
             process = environment.process(vessel.move())
             vessel.process = process

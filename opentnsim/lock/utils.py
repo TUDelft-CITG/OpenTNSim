@@ -24,6 +24,13 @@ def _get_last_vessel_planning_index(vessel_planning, vessel_id):
     return vessel_planning.index[positions[-1]]
 
 
+import logging
+
+import pandas as pd
+
+logger = logging.getLogger(__name__)
+
+
 def _get_lock_operation_to_and_from_node(lock, direction):
     """Get the nodes from and to which the lock operation is directed based on the direction convention
 
@@ -200,6 +207,12 @@ def _update_lock_vessel_planning(lock_chamber, vessel_index, passage_information
 
         vessel_planning.at[index, key] = value
 
+        if isinstance(value, pd.Timedelta):
+            # round to us
+            value = value.round('us')
+
+        lock.vessel_planning.at[int(vessel_index), key] = value
+        
 
 def _find_available_waiting_area(vessel, lock_chamber, direction):
     distance_to_lock_on_edge = lock_chamber.distance_from_start_node_to_lock_gate_A
