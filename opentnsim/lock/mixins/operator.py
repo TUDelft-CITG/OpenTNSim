@@ -67,6 +67,7 @@ class IsLockChamberOperator:
         self.sailing_out_time_gap_after_berthing_previous_vessel = pd.Timedelta(seconds=sailing_out_time_gap_after_berthing_previous_vessel)
         super().__init__(*args, **kwargs)
         self.wait_for_other_vessels = simpy.FilterStore(env=self.env)
+        self.wait_for_other_vessel_to_arrive = simpy.FilterStore(env=self.env)
         self.wait_for_levelling = simpy.FilterStore(env=self.env)
 
 
@@ -131,6 +132,7 @@ class IsLockChamberOperator:
                 sailing_out_delay = 0
             except simpy.Interrupt as e:
                 sailing_out_delay -= vessel.env.now - delay_start
+                delay_start = vessel.env.now
         if had_delay:
             location_of_vessel = pd.DataFrame(vessel.logbook).iloc[-1]['Geometry']
             vessel.log_entry_v0(
@@ -145,6 +147,7 @@ class IsLockChamberOperator:
                 sailing_out_delay = 0
             except simpy.Interrupt as e:
                 sailing_out_delay -= vessel.env.now - delay_start
+                delay_start = vessel.env.now
 
 
     def communicate_vessel_to_leave_lock_complex(self, vessel, direction):
@@ -263,11 +266,14 @@ class IsLockChamberOperator:
         vessels_in_operation = operation_planning_lock[operation_planning_lock.operation_index == operation_index].iloc[-1]['vessels']
 
         if len(vessels_in_operation) < self.min_vessels_in_operation:
-            yield from self.let_vessel_wait_for_other_vessels_in_waiting_area(vessel, waiting_area)
+            yield from self.let_vessel_wait_for_other_vessels_in_waiting_area(waiting_area, vessel)
+        elif len(vessels_in_operation) == self.min_vessels_in_operation and self.min_vessels_in_operation > 1:
+            operation_info = _get_operation_info(self, operation_index)
+            for _ in range(self.min_vessels_in_operation - 1):
+                yield self.wait_for_other_vessel_to_arrive.put(operation_info)
 
         # determines the sailing time to reach the approach point of the lock complex
         distance_sailed = waiting_area.distance_from_edge_start
-        sailing_to_approach = vessel_planning.loc[vessel_planning_index, 'time_arrival_at_approach_point'] - datetime.datetime.fromtimestamp(vessel.env.now)
         sailing_to_approach, _ = calculate_sailing_time_to_approach_point_and_lock_gate(self, vessel, direction, distance_sailed)
 
         # determine the current time (after waiting for another vessel, or not) and the time that the vessel will be at the approach point if it will continue and what was planned before
@@ -329,6 +335,7 @@ class IsLockChamberOperator:
                     remaining_static_waiting_time = (time_operation_start - time_at_approach).total_seconds()
                 except simpy.Interrupt as e:
                     remaining_static_waiting_time -= self.env.now - waiting_start
+                    waiting_start = vessel.env.now
 
             # log the stop of the waiting process
             vessel.log_entry_v0("Waiting for lock operation stop", vessel.env.now, vessel.distance, vessel.logbook[-1]['Geometry'],)
@@ -374,7 +381,7 @@ class IsLockChamberOperator:
                                'time_lock_entry_start': vessel_planning_info['time_lock_entry_start'],
                                'time_lock_entry_stop':  vessel_planning_info['time_lock_entry_stop'],
                                'time_arrival_at_lineup_area': vessel_planning_info['time_arrival_at_lineup_area']}
-        operation_information = {'time_entry_start': operation_planning_info['time_entry_start']}
+        operation_information = {'time_lock_entry_start': operation_planning_info['time_lock_entry_start']}
 
         delay = pd.Timedelta(seconds=waiting_stop - waiting_start)
         current_time = pd.Timestamp(datetime.datetime.fromtimestamp(waiting_stop))
@@ -385,7 +392,7 @@ class IsLockChamberOperator:
             passage_information['time_lock_entry_stop'] += delay
 
             if _check_if_vessel_is_first_vessel(self, vessel, operation_index):
-                operation_information['time_entry_start'] += delay
+                operation_information['time_lock_entry_start'] += delay
             vessel_planning.loc[vessel_planning_index, 'time_arrival_at_lineup_area'] += delay
             _update_lock_vessel_planning(self, vessel_planning_index, passage_information)
             _update_lock_operation_planning(self, operation_index, operation_information)
@@ -515,7 +522,7 @@ class IsLockChamberOperator:
                             (gate_closing_start_time - current_time).total_seconds()])
 
             # close the gate with the correct delay
-            vessel.env.process(self.close_gate(gate_to_close,delay=delay))
+            self.env.process(self.close_gate(gate_to_close,delay=delay))
 
         elif next_lockage_is_empty:
             gate_closing_start_time = next_operation.time_gate_closing_start
@@ -536,13 +543,13 @@ class IsLockChamberOperator:
                 if opening_delay > (closing_delay + self.gate_closing_time):
                     convert_chamber_delay = opening_delay
                     closing_gate = False
-                    vessel.env.process(self.close_gate(gate_to_close, delay=closing_delay))
+                    self.env.process(self.close_gate(gate_to_close, delay=closing_delay))
                 else:
                     convert_chamber_delay = closing_delay
                     closing_gate = True
 
             # convert the lock chamber with the correct delay and if the gate should first be closed
-            vessel.env.process(self.convert_chamber(operation_index = operation_index + 1,
+            self.env.process(self.convert_chamber(operation_index = operation_index + 1,
                                                     new_level = to_node,
                                                     vessel = None,
                                                     close_gate = closing_gate,
@@ -677,6 +684,7 @@ class IsLockChamberOperator:
                 delay = 0
             except simpy.Interrupt as e:
                 delay -= self.env.now - start_delay
+                start_delay = self.env.now
 
         # close the gate or make sure that lock is not performing another process
         if close_gate:
@@ -742,6 +750,7 @@ class IsLockChamberOperator:
                 delay = 0
             except simpy.Interrupt as e:
                 delay -= self.env.now - start_delay
+                start_delay = self.env.now
 
         # make sure that all lock elements are requested, so only one process is occurring
         hold_gate_A = self.gate_A.resource.request()
@@ -768,6 +777,7 @@ class IsLockChamberOperator:
                 remaining_gate_closing_time = 0
             except simpy.Interrupt as e:
                 remaining_gate_closing_time -= self.env.now - start_time_closing
+                start_time_closing = self.env.now
 
         # set water level to the side at which the gate has been closed
         time = np.datetime64(datetime.datetime.fromtimestamp(self.env.now))
@@ -886,6 +896,7 @@ class IsLockChamberOperator:
                 remaining_levelling_time = 0
             except simpy.Interrupt as e:
                 remaining_levelling_time -= self.env.now - start_levelling
+                start_levelling = self.env.now
 
         # log the end of the event
         self.log_entry_v0("Lock levelling stop", self.env.now, self.gate_open_at_node, self.geometry, )
@@ -972,6 +983,7 @@ class IsLockChamberOperator:
                 remaining_gate_opening_time = 0
             except simpy.Interrupt as e:
                 remaining_gate_opening_time -= self.env.now - start_time_opening
+                start_time_opening = self.env.now
 
         # log the process stop
         self.log_entry_v0("Lock gate opening stop", self.env.now, self.gate_open_at_node, self.geometry,)

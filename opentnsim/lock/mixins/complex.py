@@ -150,6 +150,7 @@ class LockComplexTraversable(Movable, Identifiable, VesselProperties, ExtraMetad
                 sailing_time_to_waiting_area -= self.env.now - start_sailing
                 remaining_sailing_distance = vessel_speed * sailing_time_to_waiting_area
                 sailing_time_to_waiting_area = remaining_sailing_distance / self.current_speed
+                start_sailing = self.env.now
         
         self.distance += sailing_distance_to_waiting_area
         if had_sailing_time:
@@ -187,6 +188,8 @@ class LockComplexTraversable(Movable, Identifiable, VesselProperties, ExtraMetad
                 remaining_sailing_time -= self.env.now - current_time
                 remaining_sailing_distance = vessel_speed * remaining_sailing_time
                 remaining_sailing_time = remaining_sailing_distance / self.current_speed
+                current_time = self.env.now
+
         self.distance += distance_to_lock
         # vessel entering now the lock -> delete the overruled speeds imposed on the vessel
         self.overruled_speed = self.overruled_speed.iloc[0:0]
@@ -253,6 +256,8 @@ class LockComplexTraversable(Movable, Identifiable, VesselProperties, ExtraMetad
                 sailing_out_time = 0
             except simpy.Interrupt as e:
                 sailing_out_time -= self.env.now - sailing_out_start
+                sailing_out_start = self.env.now
+
         self.distance += distance_in_lock_from_position
         # log that the vessel can stops sailing out of the lock (up to the lock gate)
         self.log_entry_v0("Sailing to second lock gate stop", self.env.now, self.distance, lock_gate_position,)
@@ -332,6 +337,7 @@ class LockComplexTraversable(Movable, Identifiable, VesselProperties, ExtraMetad
                 sailing_out_time -= self.env.now - sailing_out_start
                 remaining_sailing_distance = vessel_speed * sailing_out_time
                 sailing_out_time = remaining_sailing_distance / self.current_speed
+                sailing_out_start = self.env.now
         self.distance += remaining_distance
 
         # log that sailing out of the lock complex is stopping and set that no distance has to be sailed along the edge (vessel is at end of lock complex)
@@ -497,13 +503,19 @@ class IsLockComplex(SimpyObject, Identifiable, IsLockMaster):
         self.lock_chambers = {}
         if isinstance(lock_chambers, dict):
             lock_chambers = list(lock_chambers.values())
+        elif not isinstance(lock_chambers, list):
+            raise ValueError("The lock chambers of a lock complex should be provided as a dictionary of lock chamber objects.")
         if isinstance(waiting_areas, dict):
             waiting_areas = list(waiting_areas.values())
-        if lineup_areas is None:
-            lineup_areas = []
+        elif not isinstance(waiting_areas, list):
+            raise ValueError("The waiting areas of a lock complex should be provided as a dictionary of waiting area objects.")
         if isinstance(lineup_areas, dict):
-            waiting_areas = list(lineup_areas.values())
-
+            lineup_areas = list(lineup_areas.values())
+        elif lineup_areas is None:
+            lineup_areas = []
+        elif not isinstance(lineup_areas, list):
+            raise ValueError("The lineup areas of a lock complex should be provided as a dictionary of lineup area objects.")
+        
         for lock_chamber in lock_chambers:
             self.lock_chambers[lock_chamber.name] = lock_chamber
             lock_chamber.lock_complex = self

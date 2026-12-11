@@ -262,8 +262,6 @@ class IsLockMaster:
         ----------
         vessel : type
             a type including the following parent-classes: PassesLockComplex
-        operation_index : int
-            the index of the already planned lock operation to which the vessel is added to
         direction : int
             the direction of the vessel: 0 (direction from node_A to node_B) or 1 (direction from node_B to node_A)
 
@@ -342,7 +340,7 @@ class IsLockMaster:
             _, empty_lock_operation_to_be_requested, lock_operation_to_be_executed, first_operation = new_lockage_info
             if empty_lock_operation_to_be_requested:
                 mask = self.operation_planning.operation_index < operation_index - 1
-                last_operation = pd.Series([])
+                last_operation = pd.Series(dtype=object)
                 last_operations = self.operation_planning.loc[mask]
                 if not last_operations.empty:
                     last_operation = last_operations.iloc[-1]
@@ -432,7 +430,7 @@ class IsLockMaster:
 
         # store the new sailing information info in an overruled speed dataframe object for the vessel
         for edge, reversed_sailing_information_info in new_approach_speed_information.iterrows():
-            vessel.overruled_speed.loc[edge] = reversed_sailing_information_info.speed
+            vessel.overruled_speed.loc[edge, "speed"] = reversed_sailing_information_info.speed
 
         # TODO: this communication of interrupting should be checked
         vessel.process.interrupt()
