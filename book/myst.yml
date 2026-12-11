@@ -72,5 +72,10 @@ project:
           title: Creating a program like OpenTNSim
 site:
   template: book-theme
+  nav:
+    - title: API documentation
+      url: https://opentnsim.readthedocs.io/
+    - title: GitHub
+      url: https://github.com/TUDelft-CITG/OpenTNSim
   options:
     logo: logo.png

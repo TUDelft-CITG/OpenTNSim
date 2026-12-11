@@ -8,6 +8,8 @@ interact with the waterway network and its infrastructure. Simulations
 can be used to compare the consequences of traffic scenarios and network
 configurations.
 
+The code of OpenTNSim is documented in the [API documentation](https://opentnsim.readthedocs.io/). This book contains worked examples; the API documentation describes all classes and functions in detail.
+
 ## Book overview
 
 For the design and optimization of port water areas and inland
