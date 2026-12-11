@@ -12,9 +12,9 @@ Documentation can be found: [here](https://opentnsim.readthedocs.io/)
 
 ## Book
 
-<a href="https://happy-bush-0c5d10603.1.azurestaticapps.net"><img src="docs/_static/book.png" style="max-width: 50vw;"></a>
+<a href="https://tudelft-citg.github.io/OpenTNSim/"><img src="docs/_static/book.png" style="max-width: 50vw;"></a>
 
-You can find the opentnsim book, based on the examples in the `notebooks` folder on the [opentnsim-book](https://happy-bush-0c5d10603.1.azurestaticapps.net/) website.
+You can find the opentnsim book, based on the examples in the `notebooks` folder on the [opentnsim-book](https://tudelft-citg.github.io/OpenTNSim/) website.
 
 ## Installation
 
@@ -27,7 +27,7 @@ You can find the opentnsim book, based on the examples in the `notebooks` folder
 
 If you do not have [pip](https://pip.pypa.io) installed, this [Python installation guide](http://docs.python-guide.org/en/latest/starting/installation/) can guide you through the process. You can read the [documentation](https://opentnsim.readthedocs.io/en/latest/installation.html) for other installation methods and a more detailed description. 
 
-It is recommended to use either Poetry or uv for as dependency manager. For help on installing, using and trouble shooting these dependencymanagers see `Virtual Environments basics` folder on  [opentnsim-book](https://happy-bush-0c5d10603.1.azurestaticapps.net/).
+It is recommended to use either Poetry or uv for as dependency manager. For help on installing, using and trouble shooting these dependencymanagers see `Virtual Environments basics` folder on  [opentnsim-book](https://tudelft-citg.github.io/OpenTNSim/).
 
 #### User 
 To install OpenTNSim, you can choose how to install it into your system
@@ -111,7 +111,7 @@ pytest --cov=opentnsim
 3. Select "opentnsim" kernel. Should look something like: `opentnsim-py3.13`.
 
 ## Examples
-The benefit of OpenTNSim is the generic set-up. A number of examples are presented in in the `notebooks` folder on the [opentnsim-book](https://happy-bush-0c5d10603.1.azurestaticapps.net/) website. Additional examples can be found in the notebooks-folder in this repository. 
+The benefit of OpenTNSim is the generic set-up. A number of examples are presented in in the `notebooks` folder on the [opentnsim-book](https://tudelft-citg.github.io/OpenTNSim/) website. Additional examples can be found in the notebooks-folder in this repository. 
 
 ## Book
 
