@@ -25,7 +25,7 @@ COPY . /OpenTNSim
 
 RUN python -m pip install --upgrade pip "setuptools<81" wheel
 
-RUN python -m pip install coverage coverage-badge
+RUN python -m pip install coverage "genbadge[coverage]"
 
 RUN python -m pip install -e .
 RUN python -m pip install -e ".[testing,zsf]"
