@@ -23,29 +23,49 @@ project:
           title: Virtual Environments basics
     - title: Basics of OpenTNSim
       children:
-        - file: examples/0000 - Basic trip over a single edge.ipynb
-        - file: examples/0001 - Basic trip over a single edge (with current).ipynb
-        - file: examples/0002 - Alternative routes over a simple network.ipynb
-        - file: examples/0003 - Resource restriction on one edge.ipynb
-        - file: examples/0004 - Resource restriction on part of the network.ipynb
-        - file: examples/0005 - Basic trip moving cargo.ipynb
-        - file: examples/0006 - Basic trip over a real-world graph.ipynb
+        - file: examples/0000 - Basics - trip over a single edge.ipynb
+        - file: examples/0001 - Basics - trip over a single edge with current.ipynb
+        - file: examples/0002 - Basics - alternative routes over a simple network.ipynb
+        - file: examples/0003 - Basics - resource restriction on one edge.ipynb
+        - file: examples/0004 - Basics - resource restriction on part of the network.ipynb
+        - file: examples/0005 - Basics - trip moving cargo.ipynb
+        - file: examples/0006 - Basics - trip over a real-world graph.ipynb
+        - file: examples/0008 - Basics - real-world sailing through Europe using EURIS.ipynb
     - title: Energy module
       children:
-        - file: examples/0100 - About the OpenTNSim-Energy module.ipynb
-        - file: examples/0101 - Energy calculation for a single edge.ipynb
-        - file: examples/0102 - Energy calculation for a single edge (with current).ipynb
-        - file: examples/0103 - Energy calculation along a route.ipynb
-        - file: examples/0104 - In-depth energy module behaviour.ipynb
-        - file: examples/0105 - In-depth energy module independent use.ipynb
+        - file: examples/0100 - Energy - about the OpenTNSim-Energy module.ipynb
+        - file: examples/0101 - Energy - calculation for a single edge.ipynb
+        - file: examples/0102 - Energy - calculation for a single edge with current.ipynb
+        - file: examples/0103 - Energy - calculation along a route.ipynb
+        - file: examples/0104 - Energy - in-depth energy module behaviour.ipynb
+        - file: examples/0105 - Energy - in-depth energy module independent use.ipynb
     - title: Locking module
       children:
-        - file: examples/0200 - About the OpenTNSim-Locking module.ipynb
-        - file: examples/0201 - Basic locking operation.ipynb
-        - file: examples/0202 - Lock IC with generator.ipynb
-        - file: examples/0203 - Lock with hydrodynamics.ipynb
-        - file: examples/0204 - Multiple locks on a route.ipynb
-        - file: examples/0206 - Lock real-world example.ipynb
+        - file: examples/0200 - Locking - about the OpenTNSim-Locking module.ipynb
+        - file: examples/0201 - Locking - basic locking operation with two opposing vessels.ipynb
+        - file: examples/0202 - Locking - basic locking operation with multiple vessels in lock operation.ipynb
+        - file: examples/0203 - Locking - basic locking operation with empty operation.ipynb
+        - file: examples/0204 - Locking - lock performance calculation.ipynb
+        - file: examples/0205 - Locking - lock with varying water level.ipynb
+        - file: examples/0206 - Locking - energy consumption calculation.ipynb
+        - file: examples/0207 - Locking - multiple locks on a route.ipynb
+        - file: examples/0208 - Locking - lock complex with multiple lock chambers on a single edge.ipynb
+        - file: examples/0209 - Locking - lock complex with multiple lock chambers on different edges.ipynb
+        - file: examples/0210 - Locking - lock with saltwater intrusion.ipynb
+        - file: examples/0211 - Locking - salt intrusion mitigation.ipynb
+        - file: examples/0212 - Locking - real-world example (Volkerak).ipynb
+        - file: examples/0213 - Locking - real-world example (Terneuzen).ipynb
+    - title: Port accessibility module
+      children:
+        - file: examples/0300 - Port accessibility - tidal downtime.ipynb
+        - file: examples/0301 - Port accessibility - tidal downtime (multiple nodes).ipynb
+        - file: examples/0302 - Port accessibility - terminal congestion (jetty).ipynb
+        - file: examples/0303 - Port accessibility - terminal congestion (quay).ipynb
+        - file: examples/0304 - Port accessibility - terminal congestion (multiple mixed berths).ipynb
+        - file: examples/0305 - Port accessibility - terminal congestion and tidal downtime.ipynb
+        - file: examples/0306 - Port accessibility - waterway and terminal congestion.ipynb
+        - file: examples/0307 - Port accessibility - waterway and terminal congestion with tidal downtime.ipynb
+        - file: examples/0308 - Port accessibility - real-world example.ipynb
     - title: Advanced programming concepts
       children:
         - file: CL2022-02-script-to-program.ipynb

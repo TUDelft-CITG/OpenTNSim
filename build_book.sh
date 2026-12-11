@@ -1,5 +1,6 @@
 #!/bin/sh
 # Copy the examples from the notebooks
+mkdir -p book/examples
 cp notebooks/*.ipynb book/examples/
 # copy the data from the notebooks folder
 mkdir -p book/examples/data/
