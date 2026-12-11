@@ -260,16 +260,15 @@ class Movable(Identifiable, Locatable, Routable, Log):
         if not hasattr(self.env, 'vessels'):
             self.env.vessels = pd.DataFrame(columns = ['name', 'id', 'time_of_registration', 'obj'])
         
+        # a vessel is registered only once
         if self.id in self.env.vessels['id'].values:
-            raise ValueError(
-                f"A vessel with id {self.id} is already registered in env.vessels. Vessel ids must be unique."
-            )
-
-        index = len(self.env.vessels)
-        time_of_registration = pd.Timestamp(datetime.datetime.fromtimestamp(self.env.now))
-        if hasattr(self, 'arrival_time'):
-            time_of_registration = self.arrival_time
-        self.env.vessels.loc[index, :] = [self.name, self.id, time_of_registration, self]
+            logger.warning(f"Vessel {self.name} (id {self.id}) was already added to env.vessels; it is not added again.")
+        else:
+            index = len(self.env.vessels)
+            time_of_registration = pd.Timestamp(datetime.datetime.fromtimestamp(self.env.now))
+            if hasattr(self, 'arrival_time'):
+                time_of_registration = self.arrival_time
+            self.env.vessels.loc[index, :] = [self.name, self.id, time_of_registration, self]
 
     def _check_attributes(self):
         """Check if all required attributes are set."""

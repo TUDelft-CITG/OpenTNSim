@@ -194,9 +194,13 @@ def test_vessel_generator_vessels_get_unique_ids(environment):
     assert len(environment.vessels) == 2
 
 
-def test_two_vessels_with_same_id_raise_an_error(environment):
-    """env.vessels must not silently skip a vessel whose id is already registered"""
+def test_vessel_is_registered_only_once(environment, caplog):
+    """a vessel id is registered only once in env.vessels; a repeated id is logged, not added again"""
     Vessel = type("Vessel", (Movable, Identifiable), {})
     Vessel(env=environment, name="Vessel 1", id="same", v=1, route=["A", "B"])
-    with pytest.raises(ValueError, match="already registered"):
+    with caplog.at_level("WARNING", logger="opentnsim.core.mixins.movable"):
         Vessel(env=environment, name="Vessel 2", id="same", v=1, route=["A", "B"])
+
+    assert len(environment.vessels) == 1
+    assert environment.vessels["name"].iloc[0] == "Vessel 1"
+    assert "already added" in caplog.text
