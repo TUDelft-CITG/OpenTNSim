@@ -42,7 +42,7 @@ If you don't have git installed, you can download the `tarball`_ via curl and un
 .. code-block:: bash
 
     # Use curl to obtain the tarball and unzip it
-    curl  -L https://github.com/TUDelft-CITG/OpenTNSim/tarball/master | tar -xz
+    curl  -L https://github.com/TUDelft-CITG/OpenTNSim/tarball/main | tar -xz
 
 
 Once you have a copy of the source, you need to create a virtual environment to install the packages in. Run the following code in the base directory of the OpenTNSim folder:
@@ -62,4 +62,4 @@ Now you can install the package using pip:
     pip install -e .[testing]
 
 .. _Github repo: https://github.com/TUDelft-CITG/OpenTNSim
-.. _tarball: https://github.com/TUDelft-CITG/OpenTNSim/tarball/master
+.. _tarball: https://github.com/TUDelft-CITG/OpenTNSim/tarball/main
