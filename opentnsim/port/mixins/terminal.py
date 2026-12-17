@@ -80,6 +80,7 @@ class TerminalHandable(Movable, Identifiable, VesselProperties):
                  berthing_time,
                  loading_time,
                  deberthing_time,
+                 draught_change = [0],
                  next_destination = None,
                  next_terminals = None,
                  next_berthing_times = None,
@@ -92,6 +93,7 @@ class TerminalHandable(Movable, Identifiable, VesselProperties):
         self.berthing_time = berthing_time
         self.loading_time = loading_time
         self.deberthing_time = deberthing_time
+        self.draught_change = draught_change
         next_terminals = [] if next_terminals is None else next_terminals
         next_berthing_times = [] if next_berthing_times is None else next_berthing_times
         next_loading_times = [] if next_loading_times is None else next_loading_times
@@ -254,6 +256,7 @@ class TerminalHandable(Movable, Identifiable, VesselProperties):
 
         # create and yield berthing process (as mission)
         self.mission = self.env.process(loading_process(self, loading_time.total_seconds()))
+        self.T -= self.draught_change.pop(0)
         self.mission.process_name = 'loading at berth'
         self.mission.delay = loading_time
 

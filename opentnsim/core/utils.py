@@ -1648,14 +1648,24 @@ def create_vessel(
 
     all_kwargs = {**filtered_kwargs, **extra_kwargs}
 
+    # Sort according to candidate_kwargs order
+    all_kwargs = {
+        key: all_kwargs[key]
+        for key in candidate_kwargs
+        if key in all_kwargs
+    }
+
     if isinstance(loading_factor, Distribution):
         loading_factor = loading_factor.rvs()
 
     all_kwargs["loading_factor"] = loading_factor
-    
     for key, value in all_kwargs.items():
         if callable(value) and not inspect.isclass(value):
-            filtered_kwargs[key] = resolve_property(value, all_kwargs)
+            all_kwargs[key] = resolve_property(value, all_kwargs)
+            if key in filtered_kwargs:
+                filtered_kwargs[key] = all_kwargs[key]
+            elif key in extra_kwargs:
+                extra_kwargs[key] = all_kwargs[key]
 
     # Construct vessel
     vessel = vessel_obj(**filtered_kwargs)

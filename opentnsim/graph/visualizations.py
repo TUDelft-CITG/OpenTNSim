@@ -204,7 +204,7 @@ def visualize_route_in_folium_plot(m, graph, route, color = 'black', weight = 3,
 
 
 def plot_graph_folium(graph, longitude, latitude, zoom_start=5,
-                     berths=None, turning_basins=None, anchorage_areas=None):
+                      berths=None, turning_basins=None, anchorage_areas=None):
 
     m = folium.Map(location=[latitude, longitude],
                    zoom_start=zoom_start)

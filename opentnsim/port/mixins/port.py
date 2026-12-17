@@ -118,20 +118,17 @@ class HasPortAccess(Movable, Identifiable):
                 return
         else:
             return
-
+        
         # establish and check vessel trip
         if not vessel_at_berth:
             # if vessel at entry point find a trip to a berth
-            possible_trips = port.find_possible_trips(self, origin)
+            possible_trips = port.find_possible_trips(self, origin, destination)
             trip_possible, berth, is_tide_bound, pilots_required, tugs_required, waiting_time, tidal_window_results, operation_waiting_for = port.select_trip(self, possible_trips)
             
             # if berth could not be found -> port not accessible
-            if berth is None:
-                port.communicate_trip_not_possible(self, vessel_at_berth)
-                return
-            # else set destination and terminal
-            destination = berth.node
-            terminal = berth.terminal  
+            if berth is not None:
+                destination = berth.node
+                terminal = berth.terminal  
         else:
             start_time = current_time + pd.Timedelta(seconds = self.loading_time*3600 + self.deberthing_time*60)
             trip_possible, is_tide_bound, pilots_required, tugs_required, waiting_time, tidal_window_results = port.check_trip(self, start_time = start_time)
@@ -178,7 +175,7 @@ class HasPortAccess(Movable, Identifiable):
         # add vessel to berth / update berth planning
         if vessel_at_berth:
             self.berth.terminal.update_berth_planning(self, origin, possible_trip_start_time)
-        else:
+        elif berth is not None:
             # calculate estimated time of arrival at port and berth, and estimated time of departure from berth
             eta_port, eta_berth, etd_berth = calculate_estimated_arrival_and_departure_times_at_port_and_berth(
                 self, origin, berth, waiting_time)
@@ -268,7 +265,7 @@ class IsPortAuthority:
 
         trip_possible = (berth_can_host_vessel and vessel_can_reach_berth)
 
-        if trip_possible and route is not None:
+        if trip_possible and route is not None and berth is not None:
             reversed_route = get_shortest_route(self.env.graph, route[-1], route[0], vessel)
             delay = sailing_time + pd.Timedelta(hours = vessel.berthing_time/60 + vessel.loading_time + vessel.deberthing_time/60)
             vessel_can_return, _, _, _, _ = check_vessel_is_tide_bound(vessel, reversed_route, start_time + delay)
@@ -277,31 +274,52 @@ class IsPortAuthority:
         return trip_possible, is_tide_bound, pilots_required, tugs_required, tidal_waiting_time, tidal_window_results
 
 
-    def find_possible_trips(self, vessel, origin, time_start = pd.Timestamp('NaT')):
+    def find_possible_trips(self, vessel, origin, destination, time_start = pd.Timestamp('NaT')):
         if pd.isna(time_start):
             time_start = pd.Timestamp(datetime.datetime.fromtimestamp(self.env.now))
-        terminal = vessel.terminal
-        availability_info_per_berth = terminal.provide_availability_info_per_berth(vessel, origin)
+
+        terminal = None
+        if hasattr(vessel, 'terminal'):
+            terminal = vessel.terminal
+
         rows = []
-        for berth_name, berth_info in availability_info_per_berth.iterrows():
-            berth = find_berth_based_on_name(terminal, berth_name)
-            destination = berth.node
+        if terminal is None:
+            berth = None
             route = get_shortest_route(self.env.graph, origin, destination, vessel)
-            start_time = time_start + berth_info.waiting_time
-            trip_possible, is_tide_bound, pilots_required, tugs_required, waiting_time, tidal_window_results = self.check_trip(vessel, berth, route, start_time)
-            waiting_time += berth_info.waiting_time
-            operation_waiting_for = berth_info.operation_waiting_for
+            trip_possible, is_tide_bound, pilots_required, tugs_required, waiting_time, tidal_window_results = self.check_trip(vessel, berth, route, time_start)
             rows.append([
                 berth,
-                berth.berth_length,
+                0.,
                 trip_possible,
                 is_tide_bound,
                 pilots_required,
                 tugs_required,
                 waiting_time,
                 tidal_window_results,
-                operation_waiting_for
+                np.nan
             ])
+
+        else:
+            availability_info_per_berth = terminal.provide_availability_info_per_berth(vessel, origin)
+            for berth_name, berth_info in availability_info_per_berth.iterrows():
+                berth = find_berth_based_on_name(terminal, berth_name)
+                destination = berth.node
+                route = get_shortest_route(self.env.graph, origin, destination, vessel)
+                start_time = time_start + berth_info.waiting_time
+                trip_possible, is_tide_bound, pilots_required, tugs_required, waiting_time, tidal_window_results = self.check_trip(vessel, berth, route, start_time)
+                waiting_time += berth_info.waiting_time
+                operation_waiting_for = berth_info.operation_waiting_for
+                rows.append([
+                    berth,
+                    berth.berth_length,
+                    trip_possible,
+                    is_tide_bound,
+                    pilots_required,
+                    tugs_required,
+                    waiting_time,
+                    tidal_window_results,
+                    operation_waiting_for
+                ])
         
         return pd.DataFrame(rows, columns=['berth', 'berth_length', 'trip_possible', 'is_tide_bound', 'pilots_required', 'tugs_required', 'waiting_time', 'tidal_window_results', 'operation_waiting_for'])
 
@@ -316,10 +334,14 @@ class IsPortAuthority:
         tidal_window_results = None
         berth = None
         operation_waiting_for = None
+        loading_time = 1
+        if hasattr(vessel, 'loading_time'):
+            loading_time = vessel.loading_time
+
         if not possible_trips.empty:
             trip_possible = True
             possible_trips["waiting_penalty"] = (
-                possible_trips["waiting_time"].dt.total_seconds() / 3600 / vessel.loading_time
+                possible_trips["waiting_time"].dt.total_seconds() / 3600 / loading_time
             )
 
             possible_trips["size_penalty"] = (
@@ -341,6 +363,7 @@ class IsPortAuthority:
             waiting_time = berth_with_least_waiting_time["waiting_time"]
             tidal_window_results = berth_with_least_waiting_time["tidal_window_results"]
             operation_waiting_for = berth_with_least_waiting_time["operation_waiting_for"]
+
         return trip_possible, berth, is_tide_bound, pilots_required, tugs_required, waiting_time, tidal_window_results, operation_waiting_for
 
     
@@ -495,7 +518,8 @@ class IsPortAuthority:
                     return
 
         self.update_vessel_trip_status(vessel, new_status = 'accepted')
-        vessel.terminal.update_vessel_berth_planning_status(vessel, new_status = 'accepted')
+        if terminal is not None:
+            vessel.terminal.update_vessel_berth_planning_status(vessel, new_status = 'accepted')
         vessel.port = self
         vessel.port_accessed = True
         vessel.routes_sailed.append(vessel.route)
@@ -629,7 +653,8 @@ class IsPortAuthority:
             vessel.waiting = False
 
             self.update_vessel_trip_status(vessel, new_status='accepted')
-            vessel.terminal.update_vessel_berth_planning_status(vessel, new_status='accepted')
+            if terminal is not None:
+                vessel.terminal.update_vessel_berth_planning_status(vessel, new_status='accepted')
             vessel.port = self
             vessel.port_accessed = True
             if not at_berth:
