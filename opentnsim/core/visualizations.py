@@ -485,8 +485,9 @@ def generate_vessel_gantt_chart(df_eventtable: pd.DataFrame, static: bool = Fals
 
 def plot_gdf_eventtable(gdf, attr=None, colorscale="Reds", padding=0.05):
     traces = []
-    edges_gdf = gdf[gdf.geometry.apply(lambda x: isinstance(x, LineString))]
-    nodes_gdf = gdf[gdf.geometry.apply(lambda x: isinstance(x, Point))]
+    # empty geometries (e.g. events that did not finish) cannot be drawn
+    edges_gdf = gdf[gdf.geometry.apply(lambda x: isinstance(x, LineString) and not x.is_empty)]
+    nodes_gdf = gdf[gdf.geometry.apply(lambda x: isinstance(x, Point) and not x.is_empty)]
 
     # --- edges ---
     if attr is not None and attr in edges_gdf.columns:
@@ -523,6 +524,8 @@ def plot_gdf_eventtable(gdf, attr=None, colorscale="Reds", padding=0.05):
     # --- compute axis limits with padding ---
     all_x, all_y = [], []
     for geom in gdf.geometry:
+        if geom is None or geom.is_empty:
+            continue
         if isinstance(geom, Point):
             all_x.append(geom.x)
             all_y.append(geom.y)
@@ -613,12 +616,13 @@ def plot_gdf_eventtable_folium(
 
     gdf = gdf.to_crs(epsg=4326)
 
+    # empty geometries (e.g. events that did not finish) cannot be drawn
     edges_gdf = gdf[
-        gdf.geometry.apply(lambda x: isinstance(x, LineString))
+        gdf.geometry.apply(lambda x: isinstance(x, LineString) and not x.is_empty)
     ]
 
     nodes_gdf = gdf[
-        gdf.geometry.apply(lambda x: isinstance(x, Point))
+        gdf.geometry.apply(lambda x: isinstance(x, Point) and not x.is_empty)
     ]
 
     # Determine map center
