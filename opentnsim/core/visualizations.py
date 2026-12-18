@@ -653,7 +653,8 @@ def plot_gdf_eventtable_folium(
     values = pd.Series(dtype=float)
 
     if attr is not None and attr in gdf.columns:
-        values = pd.to_numeric(gdf[attr], errors="coerce").dropna()
+        values = pd.to_numeric(gdf[attr], errors="coerce")
+        values = values[np.isfinite(values)]
 
     if not values.empty:
         v_min = values.min()
@@ -678,10 +679,11 @@ def plot_gdf_eventtable_folium(
 
         if color_scale is not None and attr in edges_gdf.columns:
             val = row[attr]
+            num_val = pd.to_numeric(val, errors="coerce")
 
             color = (
-                color_scale(float(val))
-                if pd.notna(val)
+                color_scale(float(num_val))
+                if pd.notna(num_val) and np.isfinite(num_val)
                 else "gray"
             )
 
