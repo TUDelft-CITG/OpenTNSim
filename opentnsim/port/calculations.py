@@ -2081,8 +2081,13 @@ def add_trip_cargo_volumes(
             exports = max(difference, 0)
 
             # 7. Store BOTH cargo flows on inbound trip
+            if not difference: #TODO: what to do when there is no change in draught between the trips?
+                imports = departure["displacement_tonnes"]/2
+                exports = arrival["displacement_tonnes"]/2
+                
             df.at[in_idx, "imports_tonnes"] = imports
             df.at[in_idx, "exports_tonnes"] = exports
+
 
     # 8. Calculate total cargo throughput per trip
     df["total_cargo_tonnes"] = (
