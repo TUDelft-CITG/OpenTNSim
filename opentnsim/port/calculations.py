@@ -29,17 +29,30 @@ def calculate_total_waiting_time_of_events(waiting_events):
     return total_waiting_time
 
 
-def calculate_minimum_waiting_time_for_tidal_window(vessel, tidal_windows, time_start = None):
+def calculate_minimum_waiting_time_for_tidal_window(
+    vessel, tidal_windows, time_start=None
+):
     if time_start is None:
-        time_start = pd.Timestamp(datetime.datetime.fromtimestamp(vessel.env.now))
-    minimum_tidal_waiting_time = pd.Timedelta(seconds = 0)
+        time_start = pd.Timestamp(
+            datetime.datetime.fromtimestamp(vessel.env.now)
+        )
+
+    minimum_tidal_waiting_time = pd.Timedelta(seconds=0)
+
     for window in tidal_windows:
-        if window[0] < time_start:
-            continue
+
+        # Start time falls within an available tidal window
+        if window[0] <= time_start <= window[1]:
+            return pd.Timedelta(seconds=0)
+
+        # Window has already passed
         if window[1] < time_start:
-            break
-        minimum_tidal_waiting_time = window[0] - time_start
-        break
+            continue
+
+        # First future tidal window
+        if window[0] > time_start:
+            return window[0] - time_start
+
     return minimum_tidal_waiting_time
 
 
@@ -1135,7 +1148,7 @@ def calculate_tidal_windows(vessel, route, time_start, time_end, delay=0):
     return tidal_window_results
 
 
-def calculate_ukc_per_tidal_period(vessel, trip_index=0, duration=pd.Timedelta(days=2)):
+def calculate_ukc_per_tidal_period(vessel, trip_index=0, duration=pd.Timedelta(days=5)):
     tidal_periods = pd.DataFrame(columns=['Time_start', 'Time_end', 'Duration', 'Peak', 'Through'])
     trip_id = vessel.trips.loc[trip_index,'trip_id']
     if trip_id not in vessel.tidal_window_calculations:
@@ -1154,6 +1167,9 @@ def calculate_ukc_per_tidal_period(vessel, trip_index=0, duration=pd.Timedelta(d
 
     # Detect troughs (low tides)
     troughs, _ = find_peaks(-tidal_signal, distance = tidal_duration, prominence=0.1)
+
+    if vessel.tidal_window_calculation_duration is not None:
+        duration = vessel.tidal_window_calculation_duration
 
     # Calculate tidal periods (high-to-high)
     time_stop = net_ukc.index[0] + duration
@@ -1176,22 +1192,34 @@ def calculate_ukc_per_tidal_period(vessel, trip_index=0, duration=pd.Timedelta(d
     return tidal_periods
 
 
-def calculate_accessibility(vessel, trip_index=0, duration=pd.Timedelta(days=5)):
+def calculate_accessibility(vessel, trip_index=0, duration=pd.Timedelta(days=5), waterway = 'Waterway'):
     trip_id = vessel.trips.loc[trip_index,'trip_id']
     if trip_id not in vessel.tidal_window_calculations:
         return None
+    if vessel.tidal_window_calculation_duration is not None:
+        duration = vessel.tidal_window_calculation_duration
 
     # tidal calculation results
-    tidal_window_calculations = vessel.tidal_window_calculations[trip_id]
-    tidal_accessibilities_df = pd.DataFrame(columns=['Limit','Condition','Accessibility'])
-    for _, tidal_window_calculation in tidal_window_calculations.iterrows():
-        tidal_accessibility_df = tidal_window_calculation['tidal_accessibility']
-        net_ukc = tidal_window_calculation['net_ukcs']['min_net_ukc']
-        tidal_accessibility_df = tidal_accessibility_df[tidal_accessibility_df.index >= net_ukc.index[0]]
-        if not tidal_accessibilities_df.empty:
-            tidal_accessibilities_df = calculate_combined_tidal_windows(tidal_accessibilities_df, tidal_accessibility_df)
-        else:
-            tidal_accessibilities_df = tidal_accessibility_df
+    tidal_window_calculation = vessel.tidal_window_calculations[trip_id]
+    if tidal_window_calculation is None:
+        results = pd.Series(
+            {
+                'number_of_tidal_windows': 0.,
+                'shortest_tidal_window_id': pd.NA,
+                'shortest_tidal_window_duration (s)': pd.Timedelta(seconds=0.),
+                'longest_tidal_window_id': pd.NA,
+                'longest_tidal_window_duration (s)': pd.Timedelta(seconds=0.),
+                'mean_tidal_window_duration (s)': pd.Timedelta(seconds=0.),
+                'accessibility_percentage (time %)': 0.,
+                'accessibility_percentage (tide %)': 0.,
+                'causes_tidal_window (cause %)': {},
+                'mean_idle_duration (s)': duration,
+                'maximum_idle_duration (s)': duration,
+            }
+        )
+        return results
+
+    tidal_accessibilities_df = tidal_window_calculation['tidal_accessibility'][waterway] 
 
     # set end time
     start_time = tidal_accessibilities_df.index[0]
@@ -1228,6 +1256,36 @@ def calculate_accessibility(vessel, trip_index=0, duration=pd.Timedelta(days=5))
     window_summary['Duration'] = window_summary['Duration'].dt.total_seconds()
     windows_summary_accessible = window_summary[window_summary['Accessibility'] == 'Accessible']
 
+    # Calculate idle periods between accessible windows
+    df = windows_summary_accessible.sort_values('Time_start').copy()
+
+    # Idle period before first, between, and after accessible windows
+    idle_durations = pd.concat([
+        # Before first accessible window
+        pd.Series([
+            (df['Time_start'].iloc[0] - start_time).total_seconds()
+        ]),
+
+        # Between accessible windows
+        (df['Time_start'] - df['Time_end'].shift(1)).dt.total_seconds().iloc[1:],
+
+        # After last accessible window
+        pd.Series([
+            (end_time - df['Time_end'].iloc[-1]).total_seconds()
+        ])
+    ], ignore_index=True)
+
+    # Remove zero or negative idle periods
+    idle_durations = idle_durations[idle_durations > 0]
+
+    mean_idle_duration = (
+        idle_durations.mean() if not idle_durations.empty else 0
+    )
+
+    maximum_idle_duration = (
+        idle_durations.max() if not idle_durations.empty else 0
+    )
+
     # determine shortest, longest, and average window
     df = windows_summary_accessible.copy()
     if df.empty:
@@ -1251,11 +1309,23 @@ def calculate_accessibility(vessel, trip_index=0, duration=pd.Timedelta(days=5))
     merged = tidal_periods.merge(df, on="key", suffixes=("_window", "_tide")).drop("key", axis=1)
 
     # Overlap condition
-    overlap = ((merged["Time_start_window"] <= merged["Time_end_tide"]) &
-               (merged["Time_end_window"] >= merged["Time_start_tide"]))
-    overlapping_windows = merged[overlap].copy()
+    overlap = (
+        (merged["Time_start_window"] < merged["Time_end_tide"]) &
+        (merged["Time_end_window"] > merged["Time_start_tide"])
+    )
+    overlapping_windows = (
+        merged[overlap]
+        .sort_values("Duration_window", ascending=False)
+        .drop_duplicates(
+            subset=["Time_start_window", "Time_end_window"],
+            keep="first"
+        )
+        .copy()
+    )
 
-    accessibility_percentage_tide = len(overlapping_windows)/len(tidal_periods)*100
+    accessibility_percentage_tide = (
+        len(overlapping_windows) / len(tidal_periods) * 100
+    )
 
     # determine normative conditions
     condition_totals = {}
@@ -1277,169 +1347,1063 @@ def calculate_accessibility(vessel, trip_index=0, duration=pd.Timedelta(days=5))
         'mean_tidal_window_duration (s)': pd.Timedelta(seconds=mean_window_duration),
         'accessibility_percentage (time %)': accessibility_percentage_time,
         'accessibility_percentage (tide %)': accessibility_percentage_tide,
-        'causes_tidal_window (cause %)': condition_percent_total
+        'causes_tidal_window (cause %)': condition_percent_total,
+        'mean_idle_duration (s)': pd.Timedelta(seconds=mean_idle_duration)
+            if not np.isnan(mean_idle_duration) else pd.NaT,
+        'maximum_idle_duration (s)': pd.Timedelta(seconds=maximum_idle_duration)
+            if not np.isnan(maximum_idle_duration) else pd.NaT,
     })
 
     return results
 
-def calculate_berth_performance(berth, time_start = None, time_stop = None):
-    from opentnsim.port.mixins.berth import IsQuay, IsJetty  
+
+def calculate_waiting_durations(df):
+    """
+    Calculate total waiting duration per waiting cause.
+
+    Returns a pandas Series indexed by waiting_type,
+    containing Timedelta values.
+    """
+
+    waiting_message = r"Waiting for (.*?) (start|stop)"
+
+    waiting_df = df.loc[
+        df["Message"].str.contains("Waiting", case=False, na=False)
+    ].copy()
+
+    if waiting_df.empty:
+        return pd.Series(dtype="timedelta64[ns]")
+
+    waiting_df[["waiting_type", "event"]] = (
+        waiting_df["Message"].str.extract(waiting_message)
+    )
+
+    waiting_df = waiting_df.dropna(subset=["waiting_type", "event"])
+    waiting_df = waiting_df.sort_values("Timestamp")
+
+    # Pair starts and stops for each waiting cause
+    active_waits = {}
+    durations = {}
+
+    for _, row in waiting_df.iterrows():
+        cause = row["waiting_type"]
+        event = row["event"]
+        timestamp = row["Timestamp"]
+
+        if event == "start":
+            active_waits.setdefault(cause, []).append(timestamp)
+
+        elif event == "stop" and active_waits.get(cause):
+            start = active_waits[cause].pop(0)
+            duration = timestamp - start
+
+            durations[cause] = (
+                durations.get(cause, pd.Timedelta(0)) + duration
+            )
+
+    return pd.Series(durations, dtype="timedelta64[ns]")
+
+
+def calculate_port_performance(port, time_start=None, time_stop=None):
+
+    # 1. Initialise performance indicators
+    total_vessels_handled = 0
+
+    total_waiting_time = pd.Timedelta(hours=0)
+    shortest_service_time = pd.Timedelta('NaT')
+    longest_service_time = pd.Timedelta('NaT')
+    total_service_time = pd.Timedelta(hours=0)
+
+    vessel_id_shortest_service_time = ""
+    vessel_id_longest_service_time = ""
+
+    weighted_vessel_length = 0
+    terminal_occupancy = 0
+
+    waiting_time_causes = {}
+
+    # Cargo volumes
+    total_imports = 0.0
+    total_exports = 0.0
+    total_throughput_weighted_waiting = 0.0
+    weighted_waiting_causes_numerator = {}
+
+    # 2. Retrieve terminals
+    terminals = port.terminals.values()
+
+    for terminal in terminals:
+
+        terminal_performance_df = terminal.get_terminal_performance(
+            time_start=time_start,
+            time_stop=time_stop
+        )
+
+        if terminal_performance_df.empty:
+            continue
+
+        vessels_handled_by_terminal = (
+            terminal_performance_df["Total vessels handled"]
+        )
+
+        total_vessels_handled += vessels_handled_by_terminal
+
+        weighted_vessel_length += (
+            vessels_handled_by_terminal *
+            terminal_performance_df["Average vessel length"]
+        )
+
+        total_throughput_weighted_waiting += (
+            terminal_performance_df["Throughput-weighted waiting time"].total_seconds()
+            * terminal_performance_df["Total cargo throughput (tonnes)"]
+        )
+
+        terminal_throughput = terminal_performance_df[
+            "Total cargo throughput (tonnes)"
+        ]
+
+        terminal_weighted_waiting = terminal_performance_df[
+            "Throughput-weighted waiting time"
+        ]
+
+        for cause, percentage in (
+            terminal_performance_df[
+                "Throughput-weighted waiting time causes"
+            ].items()
+        ):
+
+            weighted_waiting_causes_numerator[cause] = (
+                weighted_waiting_causes_numerator.get(cause, 0.0)
+                + (
+                    percentage / 100
+                    * terminal_weighted_waiting.total_seconds()
+                    * terminal_throughput
+                )
+            )
+
+        # Shortest service time
+        if (
+            pd.notna(terminal_performance_df["Shortest service time"])
+            and (
+                pd.isna(shortest_service_time)
+                or terminal_performance_df["Shortest service time"]
+                < shortest_service_time
+            )
+        ):
+
+            shortest_service_time = (
+                terminal_performance_df["Shortest service time"]
+            )
+
+            vessel_id_shortest_service_time = (
+                terminal_performance_df["Vessel_id shortest service time"]
+            )
+
+        # Longest service time
+        if (
+            pd.notna(terminal_performance_df["Longest service time"])
+            and (
+                pd.isna(longest_service_time)
+                or terminal_performance_df["Longest service time"]
+                > longest_service_time
+            )
+        ):
+
+            longest_service_time = (
+                terminal_performance_df["Longest service time"]
+            )
+
+            vessel_id_longest_service_time = (
+                terminal_performance_df["Vessel_id longest service time"]
+            )
+
+        # Aggregate waiting and service times
+        waiting_time_for_terminal = (
+            terminal_performance_df["Total waiting time"]
+        )
+
+        total_service_time += (
+            terminal_performance_df["Total service time"]
+        )
+
+        total_waiting_time += waiting_time_for_terminal
+
+        # Aggregate terminal occupancy
+        terminal_occupancy += (
+            terminal_performance_df["Terminal occupancy (%)"]
+        )
+
+        # Aggregate waiting-time causes
+        for cause, proportion in (
+            terminal_performance_df["Causes waiting time"].items()
+        ):
+
+            if cause not in waiting_time_causes:
+                waiting_time_causes[cause] = pd.Timedelta(0)
+
+            waiting_time_causes[cause] += (
+                proportion * waiting_time_for_terminal / 100
+            )
+
+        # Aggregate cargo volumes
+        total_imports += (
+            terminal_performance_df["Total imports (tonnes)"]
+        )
+
+        total_exports += (
+            terminal_performance_df["Total exports (tonnes)"]
+        )
+
+    # 3. Calculate averages
+    if total_vessels_handled > 0:
+
+        average_service_time = (
+            total_service_time / total_vessels_handled
+        )
+
+        average_waiting_time = (
+            total_waiting_time / total_vessels_handled
+        )
+
+        average_vessel_length = (
+            weighted_vessel_length / total_vessels_handled
+        )
+
+        waiting_time_rate = (
+            average_waiting_time / average_service_time
+            if average_service_time > pd.Timedelta(0)
+            else float("nan")
+        )
+
+    else:
+
+        average_service_time = pd.NaT
+        average_waiting_time = pd.NaT
+        average_vessel_length = float("nan")
+        waiting_time_rate = float("nan")
+
+    # 4. Average terminal occupancy
+    terminal_occupancy = (
+        terminal_occupancy / len(terminals)
+        if len(terminals) > 0
+        else float("nan")
+    )
+
+    # 5. Calculate waiting-time cause proportions
+    if total_waiting_time > pd.Timedelta(0):
+
+        waiting_time_causes = {
+            cause: waiting_time / total_waiting_time * 100
+            for cause, waiting_time in waiting_time_causes.items()
+        }
+
+    total_cargo_throughput = total_imports + total_exports
+
+    throughput_weighted_waiting_time = pd.Timedelta(seconds = (
+        total_throughput_weighted_waiting / total_cargo_throughput
+        if total_cargo_throughput > 0
+        else float("nan")
+    ))
+
+    total_weighted_waiting_numerator = (
+        total_throughput_weighted_waiting
+    )
+
+    throughput_weighted_waiting_causes = {
+        cause: (
+            numerator / total_weighted_waiting_numerator * 100
+            if total_weighted_waiting_numerator > 0
+            else 0.0
+        )
+        for cause, numerator in weighted_waiting_causes_numerator.items()
+    }
+
+    # 6. Compile results
+    performance = pd.Series({
+
+        "Total vessels handled": total_vessels_handled,
+        "Average vessel length": average_vessel_length,
+
+        "Shortest service time": shortest_service_time,
+        "Vessel_id shortest service time": vessel_id_shortest_service_time,
+
+        "Average service time": average_service_time,
+
+        "Longest service time": longest_service_time,
+        "Vessel_id longest service time": vessel_id_longest_service_time,
+
+        "Total service time": total_service_time,
+
+        "Terminal occupancy (%)": terminal_occupancy,
+
+        "Average waiting time": average_waiting_time,
+        "Total waiting time": total_waiting_time,
+        "Waiting time rate": waiting_time_rate,
+
+        "Causes waiting time": waiting_time_causes,
+
+        "Total imports (tonnes)": total_imports,
+        "Total exports (tonnes)": total_exports,
+        "Total cargo throughput (tonnes)": total_cargo_throughput, 
+        "Throughput-weighted waiting time": throughput_weighted_waiting_time,
+        "Throughput-weighted waiting time causes": throughput_weighted_waiting_causes,
+    })
+
+    return performance
+
+
+def calculate_terminal_performance(terminal, time_start=None, time_stop=None):
+
+    # 1. Initialise performance indicators
+    total_vessels_handled = 0
+
+    total_waiting_time = pd.Timedelta(hours=0)
+    shortest_service_time = pd.Timedelta('NaT')
+    longest_service_time = pd.Timedelta('NaT')
+    total_service_time = pd.Timedelta(hours=0)
+
+    vessel_id_shortest_service_time = ""
+    vessel_id_longest_service_time = ""
+
+    weighted_vessel_length = 0
+    terminal_occupancy = 0
+
+    waiting_time_causes = {}
+
+    # Cargo volumes
+    total_imports = 0.0
+    total_exports = 0.0
+    total_throughput_weighted_waiting = 0.0
+    weighted_waiting_causes_numerator = {}
+
+    # 2. Retrieve berths
+    berths = terminal.berths.items
+
+    for berth in berths:
+
+        berth_performance_df = berth.get_berth_performance(
+            time_start=time_start,
+            time_stop=time_stop
+        )
+
+        if berth_performance_df.empty:
+            continue
+
+        vessels_handled_by_berth = (
+            berth_performance_df["Total vessels handled"]
+        )
+
+        total_vessels_handled += vessels_handled_by_berth
+
+        weighted_vessel_length += (
+            vessels_handled_by_berth *
+            berth_performance_df["Average vessel length"]
+        )
+
+        total_throughput_weighted_waiting += (
+            berth_performance_df["Throughput-weighted waiting time"].total_seconds()
+            * berth_performance_df["Total cargo throughput (tonnes)"]
+        )
+
+        berth_throughput = berth_performance_df[
+            "Total cargo throughput (tonnes)"
+        ]
+
+        berth_weighted_waiting = berth_performance_df[
+            "Throughput-weighted waiting time"
+        ]
+
+        for cause, percentage in (
+            berth_performance_df[
+                "Throughput-weighted waiting time causes"
+            ].items()
+        ):
+
+            weighted_waiting_causes_numerator[cause] = (
+                weighted_waiting_causes_numerator.get(cause, 0.0)
+                + (
+                    percentage / 100
+                    * berth_weighted_waiting.total_seconds()
+                    * berth_throughput
+                )
+            )
+
+        # Shortest service time
+        if (
+            pd.notna(berth_performance_df["Shortest service time"])
+            and (
+                pd.isna(shortest_service_time)
+                or berth_performance_df["Shortest service time"]
+                < shortest_service_time
+            )
+        ):
+
+            shortest_service_time = (
+                berth_performance_df["Shortest service time"]
+            )
+
+            vessel_id_shortest_service_time = (
+                berth_performance_df["Vessel_id shortest service time"]
+            )
+
+        # Longest service time
+        if (
+            pd.notna(berth_performance_df["Longest service time"])
+            and (
+                pd.isna(longest_service_time)
+                or berth_performance_df["Longest service time"]
+                > longest_service_time
+            )
+        ):
+
+            longest_service_time = (
+                berth_performance_df["Longest service time"]
+            )
+
+            vessel_id_longest_service_time = (
+                berth_performance_df["Vessel_id longest service time"]
+            )
+
+        # Aggregate waiting and service times
+        waiting_time_for_berth = (
+            berth_performance_df["Total waiting time"]
+        )
+
+        total_service_time += (
+            berth_performance_df["Total service time"]
+        )
+
+        total_waiting_time += waiting_time_for_berth
+
+        # Aggregate berth occupancy
+        terminal_occupancy += (
+            berth_performance_df["Berth occupancy (%)"]
+        )
+
+        # Aggregate waiting-time causes
+        for cause, proportion in (
+            berth_performance_df["Causes waiting time"].items()
+        ):
+
+            if cause not in waiting_time_causes:
+                waiting_time_causes[cause] = pd.Timedelta(0)
+
+            waiting_time_causes[cause] += (
+                proportion * waiting_time_for_berth / 100
+            )
+
+        # Aggregate cargo volumes
+        total_imports += (
+            berth_performance_df["Total imports (tonnes)"]
+        )
+
+        total_exports += (
+            berth_performance_df["Total exports (tonnes)"]
+        )
+
+    # 3. Calculate averages
+    if total_vessels_handled > 0:
+
+        average_service_time = (
+            total_service_time / total_vessels_handled
+        )
+
+        average_waiting_time = (
+            total_waiting_time / total_vessels_handled
+        )
+
+        average_vessel_length = (
+            weighted_vessel_length / total_vessels_handled
+        )
+
+        waiting_time_rate = (
+            average_waiting_time / average_service_time
+            if average_service_time > pd.Timedelta(0)
+            else float("nan")
+        )
+
+    else:
+
+        average_service_time = pd.NaT
+        average_waiting_time = pd.NaT
+        average_vessel_length = float("nan")
+        waiting_time_rate = float("nan")
+
+    # 4. Average terminal occupancy
+    terminal_occupancy = (
+        terminal_occupancy / len(berths)
+        if len(berths) > 0
+        else float("nan")
+    )
+
+    # 5. Calculate waiting-time cause proportions
+    if total_waiting_time > pd.Timedelta(0):
+
+        waiting_time_causes = {
+            cause: waiting_time / total_waiting_time * 100
+            for cause, waiting_time in waiting_time_causes.items()
+        }
+
+    total_cargo_throughput = total_imports + total_exports
+
+    throughput_weighted_waiting_time = pd.Timedelta(seconds=(
+        total_throughput_weighted_waiting / total_cargo_throughput
+        if total_cargo_throughput > 0
+        else float("nan")
+    ))
+
+    total_weighted_waiting_numerator = (
+        total_throughput_weighted_waiting
+    )
+
+    throughput_weighted_waiting_causes = {
+        cause: (
+            numerator / total_weighted_waiting_numerator * 100
+            if total_weighted_waiting_numerator > 0
+            else 0.0
+        )
+        for cause, numerator in weighted_waiting_causes_numerator.items()
+    }
+
+    # 6. Compile results
+    performance = pd.Series({
+
+        "Total vessels handled": total_vessels_handled,
+        "Average vessel length": average_vessel_length,
+
+        "Shortest service time": shortest_service_time,
+        "Vessel_id shortest service time": vessel_id_shortest_service_time,
+
+        "Average service time": average_service_time,
+
+        "Longest service time": longest_service_time,
+        "Vessel_id longest service time": vessel_id_longest_service_time,
+
+        "Total service time": total_service_time,
+
+        "Terminal occupancy (%)": terminal_occupancy,
+
+        "Average waiting time": average_waiting_time,
+        "Total waiting time": total_waiting_time,
+        "Waiting time rate": waiting_time_rate,
+
+        "Causes waiting time": waiting_time_causes,
+
+        "Total imports (tonnes)": total_imports,
+        "Total exports (tonnes)": total_exports,
+        "Total cargo throughput (tonnes)": total_cargo_throughput,
+        "Throughput-weighted waiting time": throughput_weighted_waiting_time,
+        "Throughput-weighted waiting time causes": throughput_weighted_waiting_causes,
+    })
+
+    return performance
+
+
+def add_trip_waiting_times(port):
+    """
+    Calculate waiting-time statistics for each vessel port call.
+
+    Waiting events are assigned based on:
+        - Start: time_arrival_at_port
+        - Stop: next time_arrival_at_port of the same vessel
+        - Last trip: env.simulation_stop
+
+    Results are stored in port.vessel_trips.
+    """
+
+    df = port.vessel_trips.copy()
+
+    # Initialize result columns
+    df["total_waiting_time"] = pd.Timedelta(0)
+    df["waiting_time_causes"] = [{} for _ in range(len(df))]
+    df["waiting_time_percentages"] = [{} for _ in range(len(df))]
+
+    # Convert timestamps
+    df["time_arrival_at_port"] = pd.to_datetime(
+        df["time_arrival_at_port"]
+    )
+
+    # Retrieve vessel objects
+    vessel_by_id = dict(
+        zip(
+            port.env.vessels["id"],
+            port.env.vessels["obj"]
+        )
+    )
+
+    # Process accepted trips only
+    accepted = df["status"] == "accepted"
+
+    for vessel_id, group in df[accepted].groupby("vessel_id"):
+
+        vessel = vessel_by_id.get(vessel_id)
+
+        if vessel is None:
+            continue
+
+        logbook_df = pd.DataFrame(vessel.logbook)
+
+        if logbook_df.empty:
+            continue
+
+        logbook_df["Timestamp"] = pd.to_datetime(
+            logbook_df["Timestamp"]
+        )
+
+        logbook_df = logbook_df.sort_values("Timestamp")
+
+        # Sort trips by port arrival
+        group = group.sort_values("time_arrival_at_port")
+
+        trip_indices = group.index.tolist()
+        trip_starts = group["time_arrival_at_port"].tolist()
+
+        for i, trip_index in enumerate(trip_indices):
+
+            trip_start = trip_starts[i]
+
+            # Determine end of port-call period
+            if i < len(trip_starts) - 1:
+                trip_stop = trip_starts[i + 1]
+            else:
+                trip_stop = port.env.simulation_stop
+
+            # Select logbook events belonging to this period
+            trip_logbook = logbook_df[
+                (logbook_df["Timestamp"] >= trip_start) &
+                (logbook_df["Timestamp"] < trip_stop)
+            ].copy()
+
+            # Calculate waiting durations
+            waiting_durations = calculate_waiting_durations(
+                trip_logbook
+            )
+
+            total_waiting_time = waiting_durations.sum()
+
+            # Calculate percentages
+            if total_waiting_time > pd.Timedelta(0):
+
+                waiting_percentages = {
+                    cause: round(
+                        (duration / total_waiting_time) * 100,
+                        1
+                    )
+                    for cause, duration in waiting_durations.items()
+                }
+
+            else:
+                waiting_percentages = {}
+
+            # Store results
+            df.at[trip_index, "total_waiting_time"] = (
+                total_waiting_time
+            )
+
+            df.at[trip_index, "waiting_time_causes"] = (
+                waiting_durations.to_dict()
+            )
+
+            df.at[trip_index, "waiting_time_percentages"] = (
+                waiting_percentages
+            )
+
+    port.vessel_trips = df
+
+    return port.vessel_trips
+
+
+def add_trip_cargo_volumes(
+    port,
+    cb=0.85,
+    water_density=1.025
+):
+    df = port.vessel_trips.copy()
+
+    # 1. Initialise cargo columns
+    df["imports_tonnes"] = 0.0
+    df["exports_tonnes"] = 0.0
+
+    # 2. Process accepted trips only
+    accepted = df["status"] == "accepted"
+
+    df["time_arrival_at_port"] = pd.to_datetime(
+        df["time_arrival_at_port"]
+    )
+
+    # 3. Identify inbound and outbound movements
+    df["movement_type"] = np.where(
+        df["berth"].notna(),
+        "inbound",
+        "outbound"
+    )
+
+    # 4. Calculate vessel displacement
+    df["displacement_tonnes"] = (
+        df["vessel_L"]
+        * df["vessel_B"]
+        * df["vessel_T"]
+        * cb
+        * water_density
+    )
+
+    # 5. Sort accepted trips chronologically
+    accepted_df = df.loc[accepted].sort_values(
+        by=["vessel_id", "time_arrival_at_port"]
+    )
+
+    # 6. Pair inbound and outbound movements
+    for vessel_id, group in accepted_df.groupby("vessel_id"):
+
+        inbound = group[
+            group["movement_type"] == "inbound"
+        ]
+
+        outbound = group[
+            group["movement_type"] == "outbound"
+        ]
+
+        if inbound.empty or outbound.empty:
+            continue
+
+        for (in_idx, arrival), (out_idx, departure) in zip(
+            inbound.iterrows(),
+            outbound.iterrows()
+        ):
+
+            # Calculate displacement difference
+            difference = (
+                departure["displacement_tonnes"]
+                - arrival["displacement_tonnes"]
+            )
+
+            # Determine cargo flows
+            imports = max(-difference, 0)
+            exports = max(difference, 0)
+
+            # 7. Store BOTH cargo flows on inbound trip
+            df.at[in_idx, "imports_tonnes"] = imports
+            df.at[in_idx, "exports_tonnes"] = exports
+
+    # 8. Calculate total cargo throughput per trip
+    df["total_cargo_tonnes"] = (
+        df["imports_tonnes"]
+        + df["exports_tonnes"]
+    )
+
+    # 9. Update original port DataFrame
+    port.vessel_trips = df
+
+    return port.vessel_trips
+
+
+def calculate_berth_performance(berth, time_start=None, time_stop=None):
+    from opentnsim.port.mixins.berth import IsJetty, IsQuay
+
+    # 1. Define and validate simulation period
     if time_start is None:
         time_start = berth.env.simulation_start
-    elif time_start > berth.env.simulation_stop:
-        raise ValueError(f'Invalid time_start: ({time_start}) should be befpre {berth.env.simulation_stop}!')
+
     if time_stop is None:
         time_stop = berth.env.simulation_stop
-    elif time_stop < berth.env.simulation_start:
-        raise ValueError(f'Invalid time_stop: ({time_stop}) should be after {berth.env.simulation_start}!')
+
+    if time_start > time_stop:
+        raise ValueError("time_start must be before time_stop!")
+
+    if time_start < berth.env.simulation_start:
+        raise ValueError("time_start is before simulation_start!")
+
+    if time_stop > berth.env.simulation_stop:
+        raise ValueError("time_stop is after simulation_stop!")
+
     simulation_duration = time_stop - time_start
 
-    occupied_df = berth.berth_occupation
-    occupied_df = occupied_df.sort_values('time_start')
-    occupied_df = occupied_df[
-        (occupied_df.time_start >= time_start) &
-        (occupied_df.time_stop <= time_stop)
+    if simulation_duration <= pd.Timedelta(0):
+        raise ValueError("Simulation duration must be positive!")
+
+    port = berth.terminal.port
+
+    # 2. Ensure trip waiting-time information is available
+    required_waiting_columns = [
+        "total_waiting_time",
+        "waiting_time_causes",
+        "waiting_time_percentages"
     ]
+
+    if not all(
+        column in port.vessel_trips.columns
+        for column in required_waiting_columns
+    ):
+        add_trip_waiting_times(port)
+
+    # 3. Ensure trip cargo-volume information is available
+    required_cargo_columns = [
+        "imports_tonnes",
+        "exports_tonnes"
+    ]
+
+    if not all(
+        column in port.vessel_trips.columns
+        for column in required_cargo_columns
+    ):
+        add_trip_cargo_volumes(port)
+
+    trips_df = (
+        port.vessel_trips
+        .drop_duplicates(subset="trip_id")
+        .set_index("trip_id")
+    )
+
+    # 4. Retrieve berth occupation data
+    occupied_df = berth.berth_occupation.copy()
+
+    occupied_df["time_start"] = pd.to_datetime(
+        occupied_df["time_start"]
+    )
+
+    occupied_df["time_stop"] = pd.to_datetime(
+        occupied_df["time_stop"]
+    )
+
+    occupied_df = occupied_df.sort_values("time_start")
+
+    # Select occupations overlapping with analysis period
+    occupied_df = occupied_df[
+        (occupied_df.time_start < time_stop) &
+        (occupied_df.time_stop > time_start)
+    ].copy()
+
     if occupied_df.empty:
         return pd.Series()
 
-    occupied_df['duration'] = occupied_df['time_stop'] - occupied_df['time_start']
-    occupied_df['duration_s'] = occupied_df['duration'].apply(lambda x: x.total_seconds())
-    total_vessels_handled = len(occupied_df)
-    shortest_occupation = pd.Timedelta(seconds = occupied_df.duration_s.min())
-    shortest_occupation_id = occupied_df.duration_s.idxmin()
-    mean_occupation = pd.Timedelta(seconds = occupied_df.duration_s.mean())
-    longest_occupation = pd.Timedelta(seconds = occupied_df.duration_s.max())
-    longest_occupation_id = occupied_df.duration_s.idxmax()
-    total_occupied_duration = pd.Timedelta(seconds = occupied_df.duration_s.sum())
-    berth_occupancy = np.nan
-    vessels_at_berth = {}
-    vessel_by_id = dict(zip(berth.env.vessels["id"], berth.env.vessels["obj"]))
-    for vessel_id in occupied_df.vessel_id:
-        vessel = vessel_by_id.get(vessel_id, None)
-        if vessel is None:
-            continue
-        vessels_at_berth[vessel.id] = vessel
+    # 5. Clip occupation durations to analysis period
+    occupied_df["duration"] = (
+        occupied_df["time_stop"].clip(upper=time_stop) -
+        occupied_df["time_start"].clip(lower=time_start)
+    )
 
-    berth_waiting_time_causes = {}
-    total_waiting_time_at_berth = pd.Timedelta(seconds=0)
-    for _,vessel_berth_info in occupied_df.iterrows():
-        berthing_start_time = vessel_berth_info.time_start
-        vessel = vessels_at_berth[vessel_berth_info.vessel_id]
-        vessel_df = pd.DataFrame(vessel.logbook)
-        vessel_df = vessel_df[vessel_df.Timestamp <= berthing_start_time]
-        df_sailing = vessel_df[
-            vessel_df["Message"].str.contains("Sailing", case=False, na=False)
-        ].copy()
-        sailing_message = (
-            r"Sailing from node (.+?) to node (.+?)"
-            r"(?: on edge (\S+))? (start|stop)"
+    occupied_df["duration_s"] = (
+        occupied_df["duration"].dt.total_seconds()
+    )
+
+    # Select only trips that occupied this berth
+    berth_trip_ids = occupied_df["trip_id"].dropna().unique()
+
+    berth_trips_df = trips_df.loc[
+        trips_df.index.isin(berth_trip_ids)
+    ].copy()
+
+    # Calculate throughput-weighted waiting time for this berth
+    total_throughput_weighted_waiting = (
+        berth_trips_df["total_waiting_time"].dt.total_seconds()
+        * berth_trips_df["total_cargo_tonnes"]
+    ).sum()
+
+    total_throughput = berth_trips_df["total_cargo_tonnes"].sum()
+
+    throughput_weighted_waiting_time = pd.Timedelta(
+        seconds=(
+            total_throughput_weighted_waiting / total_throughput
+            if total_throughput > 0
+            else 0
         )
-        df_sailing[
-            ["node_start", "node_stop", "edge_key", "event"]
-        ] = df_sailing["Message"].str.extract(sailing_message)
-        # Convert edge keys to integers, preserving missing keys as None/NaN
-        df_sailing["edge_key"] = pd.to_numeric(
-            df_sailing["edge_key"], errors="coerce"
-        ).astype("Int64")
-        # Select sailing start events
-        edges = df_sailing.loc[
-            df_sailing["event"] == "start",
-            ["node_start", "node_stop", "edge_key"],
-        ].copy()
-        trip_info = vessel.trips[vessel.trips.trip_id == vessel_berth_info.trip_id].iloc[-1]
-        route = get_shortest_route(vessel.env.graph, trip_info.origin, trip_info.destination)
+    )
 
-        edges = list(zip(route[:-1], route[1:]))
-        # the sailing events on the route to the terminal; edges is a default argument so that the lambda keeps the value
-        # of this pass of the loop
-        df_to_terminal = df_sailing[df_sailing.apply(lambda x, edges=edges: (x["node_start"], x["node_stop"]) in edges, axis=1)]
-        df_to_terminal = df_to_terminal[df_to_terminal["event"].isin(["start", "stop"])]
-        first_index_sailing = df_to_terminal.index[0]
-        last_index_sailing = df_to_terminal.index[-1]
-        df_sailing = vessel_df[(vessel_df.index >= first_index_sailing)& (vessel_df.index <= last_index_sailing)]
-        df_sailing = df_sailing[df_sailing["Message"].str.contains("Waiting", case=False, na=False)]
-        vessel_waiting_causes = {}
-        vessel_total_waiting_time= pd.Timedelta(seconds=0)
-        if not df_sailing.empty:
-            waiting_message = r"Waiting for (.*?) (start|stop)"
-            df_sailing[["waiting_type", "event"]] = df_sailing["Message"].str.extract(waiting_message)
-            waiting_df = df_sailing[df_sailing["waiting_type"].notna()].copy()
-            waiting_durations = waiting_df.pivot_table(
-                index="waiting_type",
-                columns="event",
-                values="Timestamp",
-                aggfunc="first"
+    # Calculate throughput-weighted waiting time per cause
+    weighted_waiting_causes = {}
+
+    all_causes = set(
+        cause
+        for causes in berth_trips_df["waiting_time_causes"]
+        for cause in causes
+    )
+
+    for cause in all_causes:
+
+        weighted_waiting_causes[cause] = (
+            sum(
+                causes.get(cause, pd.Timedelta(0)).total_seconds()
+                * throughput
+                for causes, throughput in zip(
+                    berth_trips_df["waiting_time_causes"],
+                    berth_trips_df["total_cargo_tonnes"]
+                )
+            ) / total_throughput
+            if total_throughput > 0
+            else 0
+        )
+
+        weighted_waiting_causes[cause] = pd.Timedelta(
+            seconds=weighted_waiting_causes[cause]
+        )/throughput_weighted_waiting_time*100
+
+    total_vessels_handled = len(occupied_df)
+
+    shortest_occupation = pd.Timedelta(
+        seconds=occupied_df.duration_s.min()
+    )
+
+    shortest_occupation_index = occupied_df.duration_s.idxmin()
+
+    shortest_occupation_id = occupied_df.loc[
+        shortest_occupation_index, "vessel_id"
+    ]
+
+    mean_occupation = pd.Timedelta(
+        seconds=occupied_df.duration_s.mean()
+    )
+
+    longest_occupation = pd.Timedelta(
+        seconds=occupied_df.duration_s.max()
+    )
+
+    longest_occupation_index = occupied_df.duration_s.idxmax()
+
+    longest_occupation_id = occupied_df.loc[
+        longest_occupation_index, "vessel_id"
+    ]
+
+    total_occupied_duration = pd.Timedelta(
+        seconds=occupied_df.duration_s.sum()
+    )
+
+    # 6. Retrieve vessel objects
+    vessel_by_id = dict(
+        zip(
+            berth.env.vessels["id"],
+            berth.env.vessels["obj"]
+        )
+    )
+
+    vessels_at_berth = {}
+
+    for vessel_id in occupied_df.vessel_id.unique():
+
+        vessel = vessel_by_id.get(vessel_id)
+
+        if vessel is not None:
+            vessels_at_berth[vessel.id] = vessel
+
+    # 7. Calculate waiting times and cargo volumes per trip
+    berth_waiting_time_causes = {}
+
+    total_waiting_time_at_berth = pd.Timedelta(0)
+
+    total_imports = 0.0
+    total_exports = 0.0
+
+    for _, occupation in occupied_df.iterrows():
+
+        trip_id = occupation.trip_id
+
+        if trip_id not in trips_df.index:
+            continue
+
+        trip = trips_df.loc[trip_id]
+
+        # Waiting times
+        total_waiting_time_at_berth += (
+            trip["total_waiting_time"]
+        )
+
+        waiting_durations = trip["waiting_time_causes"]
+
+        for waiting_cause, waiting_duration in waiting_durations.items():
+
+            berth_waiting_time_causes[waiting_cause] = (
+                berth_waiting_time_causes.get(
+                    waiting_cause, pd.Timedelta(0)
+                ) + waiting_duration
             )
-            waiting_durations["duration"] = (waiting_durations["stop"] - waiting_durations["start"])
-            for waiting_cause, waiting_event in waiting_durations.iterrows():
-                if waiting_cause not in vessel_waiting_causes.keys():
-                    vessel_waiting_causes[waiting_cause] = pd.Timedelta(seconds=0)
-                vessel_waiting_causes[waiting_cause] += waiting_event.duration
-                vessel_total_waiting_time += waiting_event.duration
 
-        last_index_before_sailing = first_index_sailing - 1
-        df_before_sailing = vessel_df[(vessel_df.index <= last_index_before_sailing)]
-        if not df_before_sailing.empty:
-            waiting_message = r"Waiting for (.*?) (start|stop)"
-            df_before_sailing[["waiting_type", "event"]] = df_before_sailing["Message"].str.extract(waiting_message)
-            waiting_df = df_before_sailing[df_before_sailing["waiting_type"].notna()].copy()
-            consecutive_indices = [i for i in range(last_index_before_sailing, min(waiting_df.index) - 1, -1) if
-                                   all(j in waiting_df.index for j in range(i, last_index_before_sailing + 1))]
-            waiting_df = waiting_df[waiting_df.index.isin(consecutive_indices)]
-            waiting_df = waiting_df.rename(columns={"Timestamp":"start"})
-            waiting_df["next_timestamp"] = waiting_df["start"].shift(-1)
-            waiting_df["next_event"] = waiting_df["event"].shift(-1)
-            waiting_df["next_type"] = waiting_df["waiting_type"].shift(-1)
-            waiting_events = waiting_df[
-                (waiting_df["event"] == "start") &
-                (waiting_df["next_event"] == "stop") &
-                (waiting_df["waiting_type"] == waiting_df["next_type"])
-                ].copy()
-            waiting_events["stop"] = waiting_events["next_timestamp"]
-            waiting_events["duration"] = waiting_events["stop"] - waiting_events["start"]
-            waiting_durations = waiting_events[["waiting_type", "start", "stop", "duration"]]
-            waiting_durations["duration"] = (waiting_durations["stop"] - waiting_durations["start"])
-            waiting_durations = waiting_durations.groupby("waiting_type")["duration"].sum()
+        # Cargo volumes
+        total_imports += trip["imports_tonnes"]
+        total_exports += trip["exports_tonnes"]
 
-            for waiting_cause, waiting_duration in waiting_durations.items():
-                if waiting_cause not in vessel_waiting_causes.keys():
-                    vessel_waiting_causes[waiting_cause] = pd.Timedelta(seconds=0)
-                vessel_waiting_causes[waiting_cause] += waiting_duration
-                vessel_total_waiting_time += waiting_duration
+    total_cargo_throughput = total_imports + total_exports
 
-        for waiting_cause, waiting_time in vessel_waiting_causes.items():
-            if waiting_cause not in berth_waiting_time_causes.keys():
-                berth_waiting_time_causes[waiting_cause] = pd.Timedelta(seconds=0)
-            berth_waiting_time_causes[waiting_cause] += waiting_time
-        total_waiting_time_at_berth += vessel_total_waiting_time
+    # 8. Calculate average vessel characteristics
+    if vessels_at_berth:
 
-    average_vessel_length = np.mean([vessel.L for vessel in vessels_at_berth.values()])
-    average_waiting_time = total_waiting_time_at_berth/len(vessels_at_berth)
-    waiting_cause_reasons = {waiting_cause: np.round((waiting_time / total_waiting_time_at_berth)*100,1)
-                             for waiting_cause, waiting_time in berth_waiting_time_causes.items()}
+        average_vessel_length = np.mean(
+            [vessel.L for vessel in vessels_at_berth.values()]
+        )
 
-    if not len(vessels_at_berth):
+    else:
+        average_vessel_length = np.nan
+
+    average_waiting_time = (
+        total_waiting_time_at_berth / total_vessels_handled
+    )
+
+    # 9. Calculate waiting-time cause percentages
+    if total_waiting_time_at_berth > pd.Timedelta(0):
+
+        waiting_cause_reasons = {
+            waiting_cause: np.round(
+                (waiting_time / total_waiting_time_at_berth) * 100,
+                1
+            )
+            for waiting_cause, waiting_time
+            in berth_waiting_time_causes.items()
+        }
+
+    else:
+        waiting_cause_reasons = {}
+
+    # 10. Calculate berth occupancy
+    if not vessels_at_berth:
+
         berth_occupancy = 0.
-    elif isinstance(berth, IsQuay):
-        number_of_berths = berth.berth_length/(average_vessel_length)
-        berth_occupancy = total_occupied_duration/(number_of_berths*simulation_duration)*100
-    elif isinstance(berth, IsJetty):
-        berth_occupancy = total_occupied_duration/simulation_duration*100
 
-    results = pd.Series({'Total vessels handled':total_vessels_handled,
-                         'Average vessel length': average_vessel_length,
-                         'Shortest service time':shortest_occupation,
-                         'Vessel_id shortest service time': shortest_occupation_id,
-                         'Average service time': mean_occupation,
-                         'Longest service time': longest_occupation,
-                         'Vessel_id longest service time': longest_occupation_id,
-                         'Total service time':total_occupied_duration,
-                         'Berth occupancy (%)':berth_occupancy,
-                         'Average waiting time':average_waiting_time,
-                         'Total waiting time':total_waiting_time_at_berth,
-                         'Waiting time rate':total_waiting_time_at_berth/total_occupied_duration,
-                         'Causes waiting time': waiting_cause_reasons})
+    elif isinstance(berth, IsQuay):
+
+        number_of_berths = (
+            berth.berth_length / average_vessel_length
+        )
+
+        berth_occupancy = (
+            total_occupied_duration /
+            (number_of_berths * simulation_duration)
+        ) * 100
+
+    elif isinstance(berth, IsJetty):
+
+        berth_occupancy = (
+            total_occupied_duration / simulation_duration
+        ) * 100
+
+    else:
+        berth_occupancy = np.nan
+
+    # 11. Calculate waiting-time rate
+    waiting_time_rate = (
+        total_waiting_time_at_berth / total_occupied_duration
+        if total_occupied_duration > pd.Timedelta(0)
+        else np.nan
+    )
+
+    # 12. Compile results
+    results = pd.Series({
+        "Total vessels handled": total_vessels_handled,
+        "Average vessel length": average_vessel_length,
+        "Shortest service time": shortest_occupation,
+        "Vessel_id shortest service time": shortest_occupation_id,
+        "Average service time": mean_occupation,
+        "Longest service time": longest_occupation,
+        "Vessel_id longest service time": longest_occupation_id,
+        "Total service time": total_occupied_duration,
+        "Berth occupancy (%)": berth_occupancy,
+        "Average waiting time": average_waiting_time,
+        "Total waiting time": total_waiting_time_at_berth,
+        "Waiting time rate": waiting_time_rate,
+        "Causes waiting time": waiting_cause_reasons,
+        "Total imports (tonnes)": total_imports,
+        "Total exports (tonnes)": total_exports,
+        "Total cargo throughput (tonnes)": total_cargo_throughput,
+        "Throughput-weighted waiting time": throughput_weighted_waiting_time,
+        "Throughput-weighted waiting time causes": weighted_waiting_causes,
+    })
+
     return results
 
 

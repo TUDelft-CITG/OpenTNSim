@@ -388,7 +388,7 @@ class Movable(Identifiable, Locatable, Routable, Log):
         # look ahead to first node
         self.position_on_route = 0
         yield from self.look_ahead_to_node(self.route[0])
-        import time as timepy
+
         # Move over the path and log every step
         for index, _ in enumerate(zip(self.route[:-1], self.route[1:])):
             edge = self.edge_route[index]
@@ -436,8 +436,6 @@ class Movable(Identifiable, Locatable, Routable, Log):
                 yield from self.look_ahead_to_edge(self.current_edge)
             except simpy.exceptions.Interrupt as e:
                 break
-
-
 
         # arrived at end of route. release resource if needed
         if self.req is not None:

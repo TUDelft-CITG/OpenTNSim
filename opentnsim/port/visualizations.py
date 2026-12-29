@@ -2050,7 +2050,7 @@ def plot_vessel_arrival_timeline(berth):
         )
 
         fig.update_layout(
-            height=max(350, 60 * plot_df["Vessel"].nunique()),
+            height=max(350, 25 * plot_df["Vessel"].nunique()),
             legend_title="Activity",
             hovermode="closest",
             bargap=0.25,

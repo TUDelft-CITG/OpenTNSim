@@ -308,8 +308,7 @@ def get_accessibility_info(vessel, origin, waterways, terminal, berth, delay = p
                 df_waterway_availability,
             ]
         )
-        port_availability_df = (
-            port_availability_df[port_availability_df.index >= current_time]
+        port_availability_df = (port_availability_df
             .sort_index()
             .ffill()
             .bfill()
@@ -500,7 +499,7 @@ def get_tidal_availability_info(vessel, waterways, delay = pd.Timedelta(seconds=
     tidal_window_results = vessel.tidal_window_calculations[vessel.trip_id]
     current_time = datetime.datetime.fromtimestamp(vessel.env.now) + delay
     frames = []
-    if not tidal_window_results.empty:
+    if tidal_window_results is not None and not tidal_window_results.empty:
         for waterway_name, sub_trip in tidal_window_results.iterrows():
             df_tidal_availability = (
                 sub_trip["tidal_accessibility"][["Accessibility"]]
@@ -538,7 +537,7 @@ def provide_trajectory(vessel, node_1, node_2):
     return final_geometry
 
 
-def provide_waiting_time_for_inbound_tidal_window(vessel, route, time_start=None, time_stop=None, delay=0):
+def provide_waiting_time_for_inbound_tidal_window(vessel, route, time_start=None, time_stop=None, duration = pd.Timedelta(days = 5), delay=0):
     """Function: calculates the time that a vessel has to wait depending on the available tidal windows
 
     Input:
@@ -549,11 +548,14 @@ def provide_waiting_time_for_inbound_tidal_window(vessel, route, time_start=None
     """
     from opentnsim.port.calculations import calculate_tidal_windows
 
+    if vessel.tidal_window_calculation_duration is not None:
+        duration = vessel.tidal_window_calculation_duration
+
     # Create sub-routes based on anchorage areas on the route
     if not time_start:
         time_start = pd.Timestamp(datetime.datetime.fromtimestamp(vessel.env.now)).to_datetime64()
     if not time_stop:
-        time_stop = pd.Timestamp(datetime.datetime.fromtimestamp(vessel.env.now + pd.Timedelta(days=2).total_seconds())).to_datetime64()
+        time_stop = pd.Timestamp(datetime.datetime.fromtimestamp(vessel.env.now + duration.total_seconds())).to_datetime64()
 
     _, tidal_windows = calculate_tidal_windows(vessel, route, time_start, time_stop, delay)
 
@@ -948,14 +950,17 @@ def check_berth_can_host_vessel(berth, vessel):
     return berth_can_host_vessel
 
 
-def check_vessel_is_tide_bound(vessel, route = None, start_time = pd.Timestamp('NaT')):
+def check_vessel_is_tide_bound(vessel, route = None, start_time = pd.Timestamp('NaT'), duration = pd.Timedelta(days = 5)):
     from opentnsim.port.calculations import calculate_minimum_waiting_time_for_tidal_window,  calculate_tidal_windows
     if pd.isna(start_time):
         start_time = datetime.datetime.fromtimestamp(vessel.env.now)
     time_start = np.datetime64(start_time - np.timedelta64(12,'h'))
     edge_route = node_path_to_edge_path(vessel.env.graph, route)
     sailing_time, _ = get_sailing_time(vessel, edge_route)
-    sailing_time = max(pd.Timedelta(seconds=sailing_time), pd.Timedelta(hours=96))
+    if vessel.tidal_window_calculation_duration is not None:
+        duration = vessel.tidal_window_calculation_duration
+
+    sailing_time = max(pd.Timedelta(seconds=sailing_time), duration)
     time_end = np.datetime64(start_time + sailing_time)
     has_tidal_window_policy = check_if_route_contains_restrictions(vessel)
     tidal_window_results = pd.DataFrame(columns=["Accessibility"])

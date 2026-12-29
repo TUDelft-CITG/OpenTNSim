@@ -23,10 +23,11 @@ class HasDraughtRestrictions(VesselProperties):
     plot_tidal_windows: 
         creating a time-series plot of the resulting tidal windows around the time of sailing
     """
-    def __init__(self, *args, **kwargs):
+    def __init__(self, tidal_window_calculation_duration=None, *args, **kwargs):
         """Initialization"""
         super().__init__(*args, **kwargs)
         self.tidal_window_calculations = {}
+        self.tidal_window_calculation_duration = tidal_window_calculation_duration
 
     def create_plot_vertical_tidal_window(self, name_waterway_of_interest = None, trip_index = 0, plot = False):
         fig, legend_handles, legend_labels = create_plot_vertical_tidal_window(self, name_waterway_of_interest, trip_index, plot)

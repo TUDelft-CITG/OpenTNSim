@@ -2,13 +2,13 @@ from opentnsim.core import SimpyObject, Identifiable, Movable
 from opentnsim.graph.mixins import OnNode
 from opentnsim.graph.utils import get_sailing_time, node_path_to_edge_path, get_shortest_route
 from opentnsim.port.calculations import (
+    calculate_port_performance,
     calculate_total_waiting_time_of_events, 
     calculate_estimated_arrival_and_departure_times_at_port_and_berth,
 )
 from opentnsim.port.utils import (
     get_accessibility_info, 
     determine_vessel_waiting_events,
-    determine_if_vessel_needs_to_sail_to_the_anchorage_area, 
     find_waterways_to_be_passed,
     check_vessel_is_tide_bound,
     check_berth_can_host_vessel,
@@ -290,6 +290,7 @@ class IsPortAuthority:
             rows.append([
                 berth,
                 0.,
+                0.,
                 trip_possible,
                 is_tide_bound,
                 pilots_required,
@@ -312,6 +313,7 @@ class IsPortAuthority:
                 rows.append([
                     berth,
                     berth.berth_length,
+                    berth.depth,
                     trip_possible,
                     is_tide_bound,
                     pilots_required,
@@ -321,7 +323,21 @@ class IsPortAuthority:
                     operation_waiting_for
                 ])
         
-        return pd.DataFrame(rows, columns=['berth', 'berth_length', 'trip_possible', 'is_tide_bound', 'pilots_required', 'tugs_required', 'waiting_time', 'tidal_window_results', 'operation_waiting_for'])
+        return pd.DataFrame(
+            rows, 
+            columns=[
+                'berth', 
+                'berth_length', 
+                'berth_depth',
+                'trip_possible', 
+                'is_tide_bound', 
+                'pilots_required', 
+                'tugs_required', 
+                'waiting_time', 
+                'tidal_window_results', 
+                'operation_waiting_for'
+                ]
+            )
 
 
     def select_trip(self, vessel, possible_trips):
@@ -335,7 +351,9 @@ class IsPortAuthority:
         berth = None
         operation_waiting_for = None
         loading_time = 1
+        requires_berth = False
         if hasattr(vessel, 'loading_time'):
+            requires_berth = True
             loading_time = vessel.loading_time
 
         if not possible_trips.empty:
@@ -344,26 +362,42 @@ class IsPortAuthority:
                 possible_trips["waiting_time"].dt.total_seconds() / 3600 / loading_time
             )
 
-            possible_trips["size_penalty"] = (
+            possible_trips["length_penalty"] = (
                 (possible_trips["berth_length"] - vessel.L)
                 / possible_trips["berth_length"]
             ) ** 2
 
-            lambda_size = 1.0
+            possible_trips["depth_penalty"] = (
+                (possible_trips["berth_depth"] - vessel.T)
+                / possible_trips["berth_depth"]
+            ) ** 2
+
+            weight_factor_waiting = 1.0
+            weight_factor_length = 0.25
+            weight_factor_depth = 0.50
             possible_trips["cost"] = (
-                possible_trips["waiting_penalty"]
-                + lambda_size * possible_trips["size_penalty"]
+                weight_factor_waiting * possible_trips["waiting_penalty"]
+                + weight_factor_length * possible_trips["length_penalty"]
+                + weight_factor_depth * possible_trips["depth_penalty"]
             )
 
-            berth_with_least_waiting_time = possible_trips.loc[possible_trips["cost"].idxmin()]
-            berth = berth_with_least_waiting_time.berth
-            is_tide_bound = berth_with_least_waiting_time["is_tide_bound"]
-            pilots_required = berth_with_least_waiting_time["pilots_required"]
-            tugs_required = berth_with_least_waiting_time["tugs_required"]
-            waiting_time = berth_with_least_waiting_time["waiting_time"]
-            tidal_window_results = berth_with_least_waiting_time["tidal_window_results"]
-            operation_waiting_for = berth_with_least_waiting_time["operation_waiting_for"]
+            try:
+                berth_with_least_waiting_time = possible_trips.loc[possible_trips["cost"].idxmin()]
+                berth = berth_with_least_waiting_time.berth
+                is_tide_bound = berth_with_least_waiting_time["is_tide_bound"]
+                pilots_required = berth_with_least_waiting_time["pilots_required"]
+                tugs_required = berth_with_least_waiting_time["tugs_required"]
+                waiting_time = berth_with_least_waiting_time["waiting_time"]
+                tidal_window_results = berth_with_least_waiting_time["tidal_window_results"]
+                operation_waiting_for = berth_with_least_waiting_time["operation_waiting_for"]
+            except ValueError as e:
+                trip_possible = False
+                if not "all NA values" in str(e):
+                    raise
 
+        if berth is None and requires_berth:
+            trip_possible = False
+        
         return trip_possible, berth, is_tide_bound, pilots_required, tugs_required, waiting_time, tidal_window_results, operation_waiting_for
 
     
@@ -393,7 +427,6 @@ class IsPortAuthority:
         ):
         
         waterways_to_be_passed = find_waterways_to_be_passed(vessel)
-
         port_availability_df_per_waterway, conflicts_dfs = get_accessibility_info(
             vessel, origin, waterways_to_be_passed, terminal, berth, delay=delay,
         )
@@ -469,6 +502,7 @@ class IsPortAuthority:
         # optimize: reshuffle planning
         self.vessel_trips, changed_vessel_trips_df = sort_port_trips(self, self.terminals)
         vessel_by_id = dict(zip(self.env.vessels["id"], self.env.vessels["obj"]))
+        changed_vessel_trips_df
         for _, vessel_trip_info in changed_vessel_trips_df.iterrows():
             vessel_to_plan = vessel_by_id.get(vessel_trip_info.vessel_id, None)
             if vessel_to_plan is None:
@@ -497,11 +531,9 @@ class IsPortAuthority:
                 break
 
         total_waiting_time = sum(total_waiting_time_per_waterway.values())
-
         for waterway_name in waiting_events_per_waterway.keys():
             total_waiting_time = total_waiting_time_per_waterway[waterway_name]
             waiting_events = waiting_events_per_waterway[waterway_name]
-
             if total_waiting_time:
                 yield from self.communicate_vessel_to_wait(
                     vessel = vessel,
@@ -530,6 +562,9 @@ class IsPortAuthority:
             warnings.warn(f'The port is not accessible for the outbound trip of vessel "{vessel.name}"')
         else:
             warnings.warn(f'The port is not accessible for vessel "{vessel.name}"')
+        self.vessel_trips = self.vessel_trips[
+            self.vessel_trips['trip_id'] != vessel.trip_id
+        ]
         raise simpy.exceptions.Interrupt('Vessel trip not possible.')
 
     def communicate_vessel_to_sail_to_anchorage(self, vessel, origin, anchorage_area):
@@ -563,7 +598,6 @@ class IsPortAuthority:
                 origin = nearest_anchorage_area.node
                 if anchorage_info['total_sailing_time'] - total_sailing_time >= total_waiting_time:
                     waiting = False
-
 
             
             # Keep the original input arguments unchanged
@@ -704,12 +738,15 @@ class IsPort(IsPortAuthority, SimpyObject, Identifiable):
         self.terminals = {}
         self.waterways = {}
         if 'ports' not in dir(self.env):
-            self.env.ports = []
-        self.env.ports.append(self)
+            self.env.ports = {}
+        self.env.ports[self.name] = self
 
     def plot_vessels(self, node_start, node_stop, *args, **kwargs):
         fig = plot_vessels_over_route(self.env, node_start, node_stop, *args, **kwargs)
         return fig
+
+    def get_port_performance(self, time_start=None, time_stop=None):
+        return calculate_port_performance(self, time_start=time_start, time_stop=time_stop)
 
 
 class IsPortEntry(OnNode, IsPortComponent):

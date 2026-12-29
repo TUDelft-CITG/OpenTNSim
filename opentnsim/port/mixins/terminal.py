@@ -1,5 +1,6 @@
 from opentnsim.core import  Identifiable, Log, Movable, PriorityFilterStore, VesselProperties
 from opentnsim.graph.utils import node_path_to_edge_path
+from opentnsim.port.calculations import calculate_terminal_performance
 from opentnsim.port.mixins.port import IsPortComponent
 from opentnsim.port.mixins.berth import IsQuay, IsJetty
 from opentnsim.port.utils import (
@@ -107,6 +108,7 @@ class TerminalHandable(Movable, Identifiable, VesselProperties):
         self.next_deberthing_times = next_deberthing_times
         self.berth_operation_id = None
         super().__init__(*args, **kwargs)
+        self.next_draught = self._T + np.cumsum(self.draught_change)
         self.on_complete_pass_edge_functions.append(self.pass_terminal)
 
     def pass_terminal(self, edge):
@@ -141,6 +143,7 @@ class TerminalHandable(Movable, Identifiable, VesselProperties):
         self.trip_id = str(uuid.uuid4())
         request_to_leave_terminal = yield from self.loading(destination)
         yield request_to_leave_terminal
+        self.next_draught = self.next_draught[1:]
 
         # 4) deberthing operation
         yield from self.deberthing(destination)
@@ -256,7 +259,7 @@ class TerminalHandable(Movable, Identifiable, VesselProperties):
 
         # create and yield berthing process (as mission)
         self.mission = self.env.process(loading_process(self, loading_time.total_seconds()))
-        self.T -= self.draught_change.pop(0)
+        self._T = self.next_draught[0]
         self.mission.process_name = 'loading at berth'
         self.mission.delay = loading_time
 
@@ -675,3 +678,20 @@ class IsTerminal(Log, Identifiable, IsPortComponent):
         if not berth_info.empty:
             berth_info_index = berth_info.iloc[-1].name
             berth_planning.loc[berth_info_index, 'status'] = new_status
+
+    def get_terminal_performance(self, time_start = None, time_stop = None):
+        """Get the performance of the terminal
+        
+        Input
+        -----
+        time_start: pandas.Timestamp, optional
+            start time of the performance assessment
+        time_stop: pandas.Timestamp, optional
+            stop time of the performance assessment
+
+        Returns
+        -------
+        terminal_performance_df: pandas.DataFrame
+            performance of the terminal over time
+        """
+        return calculate_terminal_performance(self, time_start=time_start, time_stop=time_stop)
