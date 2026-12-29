@@ -81,8 +81,8 @@ class TerminalHandable(Movable, Identifiable, VesselProperties):
                  berthing_time,
                  loading_time,
                  deberthing_time,
-                 draught_change = [0],
-                 next_destination = None,
+                 next_destination,
+                 draught_change = None,
                  next_terminals = None,
                  next_berthing_times = None,
                  next_loading_times = None,
@@ -90,6 +90,46 @@ class TerminalHandable(Movable, Identifiable, VesselProperties):
                  *args,
                  **kwargs):
         """Initialization"""
+        next_args = {
+            "next_terminals": next_terminals,
+            "next_berthing_times": next_berthing_times,
+            "next_loading_times": next_loading_times,
+            "next_deberthing_times": next_deberthing_times,
+        }
+
+        if draught_change is None:
+            draught_change = [0]
+        elif not isinstance(draught_change, list):
+            raise TypeError("draught_change must be a list or None")
+
+        provided = [value is not None for value in next_args.values()]
+
+        if any(provided) and not all(provided):
+            raise ValueError("All next_* arguments must be provided together")
+
+        for name, value in next_args.items():
+            if value is not None and not isinstance(value, list):
+                raise TypeError(f"{name} must be a list or None")
+
+        if all(provided):
+            lengths = {len(value) for value in next_args.values()}
+
+            if len(lengths) != 1:
+                raise ValueError("All next_* arguments must have equal lengths")
+
+            expected_length = 1 + len(next_destination)
+
+            if len(draught_change) != expected_length:
+                raise ValueError(
+                    f"draught_change must have length {expected_length}, "
+                    f"got {len(draught_change)}"
+                )
+        elif len(draught_change) != 1:
+            raise ValueError(
+                "draught_change must have length 1 when next_* arguments are None"
+            )
+
+        self.draught_change = draught_change
         self.terminal = terminal
         self.berthing_time = berthing_time
         self.loading_time = loading_time
@@ -99,8 +139,6 @@ class TerminalHandable(Movable, Identifiable, VesselProperties):
         next_berthing_times = [] if next_berthing_times is None else next_berthing_times
         next_loading_times = [] if next_loading_times is None else next_loading_times
         next_deberthing_times = [] if next_deberthing_times is None else next_deberthing_times
-        if next_destination is None and not len(next_terminals):
-            raise ValueError('The vessel has no destination after the terminal.')
         self.next_destination = next_destination
         self.next_berthing_times = next_berthing_times
         self.next_terminals = next_terminals
